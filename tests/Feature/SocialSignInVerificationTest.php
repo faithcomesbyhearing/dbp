@@ -146,6 +146,38 @@ class SocialSignInVerificationTest extends TestCase
     }
 
     /** @test */
+    public function provider_values_that_are_lists_are_rejected_without_a_server_error()
+    {
+        $this->fakeProviders();
+        $token = $this->googleToken($this->googleSub);
+        $valid = [
+            'social_provider_id' => 'google',
+            'social_provider_user_id' => $this->googleSub,
+            'social_provider_token' => $token,
+            'project_id' => $this->projectId,
+        ];
+
+        foreach (['social_provider_id', 'social_provider_user_id', 'social_provider_token'] as $field) {
+            foreach (Route::getRoutes()->getRoutes() as $route) {
+                $route->flushController();
+            }
+            Auth::forgetGuards();
+
+            $data = $valid;
+            $data[$field] = [$valid[$field]];
+            $response = $this->json('POST', route('v4_internal_user.login', ['v' => 4, 'key' => $this->apiKey]), $data);
+
+            $this->assertSame(401, $response->getStatusCode(), $field . ' as a list is rejected with 401.');
+            $this->assertNull($response->json('api_token'), $field . ' as a list gives no user token.');
+        }
+
+        // The same values as strings still sign in.
+        $response = $this->socialSignIn('google', $this->googleSub, $token);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+    }
+
+    /** @test */
     public function an_apple_token_for_another_app_is_rejected()
     {
         $this->fakeProviders();

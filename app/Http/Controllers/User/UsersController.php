@@ -259,6 +259,15 @@ class UsersController extends APIController
         if ($social_provider_id) {
             $social_provider_user_id = checkParam('social_provider_user_id');
             $social_provider_token = checkParam('social_provider_token');
+
+            // Provider values that are lists (social_provider_id[]=...) cannot sign in. Numbers stay
+            // allowed, because a JSON client may send a numeric provider user id.
+            foreach ([$social_provider_id, $social_provider_user_id, $social_provider_token] as $value) {
+                if ($value !== null && !is_scalar($value)) {
+                    return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+                }
+            }
+
             $verified_email = null;
             $email_verified_by_provider = false;
 

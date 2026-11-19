@@ -190,9 +190,23 @@ class UserProfileAccountsOwnershipTest extends TestCase
             ->assertStatus(401);
         $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
 
+        // A grace unlink does not show the user's other links to a caller without the user's token.
+        DB::connection('dbp_users')->table('user_accounts')->insert([
+            'user_id' => $this->userAId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'google',
+            'provider_user_id' => 'other-link-of-a',
+        ]);
         config(['auth.user_token_grace.account_unlink' => $this->apiKey]);
-        $this->callApi('DELETE', 'v4_internal_user_accounts.destroy', $account)->assertStatus(200);
-        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+        $response = $this->callApi('DELETE', 'v4_internal_user_accounts.destroy', $account);
+        $response->assertStatus(200)->assertExactJson([]);
+        $this->assertStringNotContainsString('other-link-of-a', $response->getContent());
+        $this->assertDatabaseMissing('user_accounts', $account, 'dbp_users');
+        $this->assertDatabaseHas('user_accounts', [
+            'user_id' => $this->userAId,
+            'provider_id' => 'google',
+            'provider_user_id' => 'other-link-of-a',
+        ], 'dbp_users');
     }
 
     /**

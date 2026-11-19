@@ -235,6 +235,13 @@ class AccountsController extends APIController
         }
 
         $account->delete();
+
+        // Without the user's own token (grace list) the caller is not known to be the user,
+        // so the user's remaining links are not shown.
+        if (UserTokenOwner::graceScope(request()) !== null) {
+            return $this->reply([]);
+        }
+
         return $this->reply($user->accounts->all());
     }
 
