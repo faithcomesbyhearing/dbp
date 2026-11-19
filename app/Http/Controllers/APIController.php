@@ -246,6 +246,32 @@ class APIController extends Controller
         ]], $this->statusCode);
     }
 
+    /**
+     * 429 with a Retry-After header. Unlike replyWithError, v2 also gets the error body
+     * and the web pages get the 429 status.
+     *
+     * @param string $message
+     * @param int    $retry_after_seconds
+     *
+     * @return \Illuminate\Http\Response|JsonResponse
+     */
+    protected function replyWithTooManyAttempts(string $message, int $retry_after_seconds)
+    {
+        $this->setStatusCode(Response::HTTP_TOO_MANY_REQUESTS);
+
+        if (!$this->api) {
+            return response()
+                ->view('layouts.errors.broken', ['message' => $message], Response::HTTP_TOO_MANY_REQUESTS)
+                ->header('Retry-After', $retry_after_seconds);
+        }
+
+        return response()->json(['error' => [
+            'message'     => $message,
+            'status_code' => Response::HTTP_TOO_MANY_REQUESTS,
+            'action'      => ''
+        ]], Response::HTTP_TOO_MANY_REQUESTS)->header('Retry-After', $retry_after_seconds);
+    }
+
 
     /**
      * @param       $object

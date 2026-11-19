@@ -3,6 +3,7 @@
 namespace App\Models\User;
 
 use Illuminate\Database\Eloquent\Model;
+use App\Services\Auth\SignInLimiter;
 use Carbon\Carbon;
 
 /**
@@ -24,6 +25,8 @@ class PasswordReset extends Model
     public $keyType = 'string';
     public $primaryKey = 'token';
     public $timestamps = false;
+
+    private const DEFAULT_EXPIRE_MINUTES = 60;
 
     /**
      *
@@ -76,5 +79,21 @@ class PasswordReset extends Model
     public function setCreatedAtAttribute($value)
     {
         $this->attributes['created_at'] = Carbon::now();
+    }
+
+    /**
+     * A reset token is valid for config('auth.passwords.users.expire') minutes after it was created.
+     * A row without a creation time counts as expired.
+     */
+    public function isExpired(): bool
+    {
+        $created_at = $this->getAttribute('created_at');
+        if (empty($created_at)) {
+            return true;
+        }
+
+        $expire_minutes = SignInLimiter::positiveConfig('auth.passwords.users.expire', self::DEFAULT_EXPIRE_MINUTES);
+
+        return Carbon::parse($created_at)->addMinutes($expire_minutes)->isPast();
     }
 }

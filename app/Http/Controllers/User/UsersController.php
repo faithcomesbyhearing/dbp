@@ -17,6 +17,7 @@ use App\Models\User\Profile;
 use App\Models\User\Key;
 use App\Models\User\Study\Note;
 
+use App\Services\Auth\SignInLimiter;
 use App\Traits\CheckProjectMembership;
 use App\Transformers\UserTransformer;
 use Illuminate\Http\Request;
@@ -248,8 +249,23 @@ class UsersController extends APIController
                 $request
             );
         } elseif ($email) {
+            // Failed sign-ins are counted per account, whatever the IP; checked before the password.
+            $signin_limiter = app(SignInLimiter::class);
+            if ($signin_limiter->tooManyAttempts($email)) {
+                $retry_after = $signin_limiter->availableIn($email);
+                return $this->replyWithTooManyAttempts(
+                    trans('auth.throttle', ['seconds' => $retry_after]),
+                    $retry_after
+                );
+            }
+
             $password = checkParam('password');
             $user = $this->loginWithEmail($email, $password);
+            if ($user) {
+                $signin_limiter->clear($email);
+            } else {
+                $signin_limiter->hit($email);
+            }
         }
 
         if (!isset($user) || !$user) {
