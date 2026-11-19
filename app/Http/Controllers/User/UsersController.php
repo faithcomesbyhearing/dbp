@@ -18,6 +18,7 @@ use App\Models\User\Key;
 use App\Models\User\Study\Note;
 
 use App\Services\Auth\SignInLimiter;
+use App\Services\Auth\SocialTokenVerifier;
 use App\Traits\CheckProjectMembership;
 use App\Transformers\UserTransformer;
 use Illuminate\Http\Request;
@@ -167,13 +168,24 @@ class UsersController extends APIController
      *                  For social providers, optional 'autocreate' parameter controls behavior when
      *                  account doesn't exist (default: true). Use /users endpoint to create new accounts.",
      *     operationId="v4_internal_user.login",
-     *     @OA\RequestBody(required=true, description="Either the `email` & `password` or the `social_provider_user_id` & `social_provider_id` are required for user Login", @OA\MediaType(mediaType="application/json",
+     *     @OA\RequestBody(required=true, description="Either the `email` & `password` or the `social_provider_user_id`, `social_provider_id` & `social_provider_token` are required for user Login", @OA\MediaType(mediaType="application/json",
      *          @OA\Schema(
      *              @OA\Property(property="email",                     ref="#/components/schemas/User/properties/email"),
      *              @OA\Property(property="password",                  ref="#/components/schemas/User/properties/password"),
      *              @OA\Property(property="project_id",                ref="#/components/schemas/Project/properties/id"),
      *              @OA\Property(property="social_provider_user_id",   ref="#/components/schemas/Account/properties/provider_user_id"),
      *              @OA\Property(property="social_provider_id",        ref="#/components/schemas/Account/properties/provider_id"),
+     *              @OA\Property(
+     *                  property="social_provider_token",
+     *                  type="string",
+     *                  description="Required for social provider login: the token the provider gave the app.
+     *                               Google: the ID token. Apple: the identity token. Facebook: the access
+     *                               token, or the Limited Login token on iOS. The API checks with the provider
+     *                               that the token was issued to this app for `social_provider_user_id`;
+     *                               a missing or unconfirmed token returns 401. Only the email the provider
+     *                               confirms is used to find an existing user.",
+     *                  example="eyJhbGciOiJSUzI1NiIsImtpZCI6Ii4uLiJ9..."
+     *              ),
      *              @OA\Property(
      *                  property="autocreate",
      *                  type="boolean",
@@ -193,7 +205,9 @@ class UsersController extends APIController
      *     @OA\Response(
      *         response=401,
      *         description="Authentication failed. For social providers with autocreate=false,
-     *                      this indicates the account doesn't exist and signup is required",
+     *                      this indicates the account doesn't exist and signup is required.
+     *                      For social providers it is also returned when `social_provider_token`
+     *                      is missing or the provider does not confirm it",
      *         @OA\JsonContent(
      *             @OA\Property(
      *                 property="error",
@@ -243,11 +257,41 @@ class UsersController extends APIController
 
         if ($social_provider_id) {
             $social_provider_user_id = checkParam('social_provider_user_id');
+            $social_provider_token = checkParam('social_provider_token');
+            $verified_email = null;
+            $email_verified_by_provider = false;
+
+            // The provider must confirm that the token was issued to our app for this provider user id.
+            if (config('social_signin.verify')) {
+                if (!$social_provider_token && config('social_signin.allow_missing_token')) {
+                    Log::warning(
+                        'social sign-in without social_provider_token accepted (allow_missing_token is on).' .
+                        ' provider_id: ' . $social_provider_id
+                    );
+                } else {
+                    $verified = app(SocialTokenVerifier::class)->verify(
+                        (string) $social_provider_id,
+                        $social_provider_token ? (string) $social_provider_token : null,
+                        (string) $social_provider_user_id
+                    );
+                    if ($verified === null) {
+                        return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+                    }
+                    $verified_email = $verified['email'];
+                    $email_verified_by_provider = true;
+                }
+            }
+
             $user = $this->loginWithSocialProvider(
                 $social_provider_id,
                 $social_provider_user_id,
-                $request
+                $request,
+                $email_verified_by_provider,
+                $verified_email
             );
+            if ($user === false) {
+                return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+            }
         } elseif ($email) {
             // Failed sign-ins are counted per account, whatever the IP; checked before the password.
             $signin_limiter = app(SignInLimiter::class);
@@ -374,10 +418,19 @@ class UsersController extends APIController
         return $user;
     }
 
+    /**
+     * @param bool $provider_confirmed true when the provider confirmed the social_provider_token
+     * @param string|null $verified_email the email the provider confirmed, if any
+     *
+     * @return User|null|false null when no account exists and autocreate is false,
+     *                         false when the sign-in is refused
+     */
     private function loginWithSocialProvider(
         $provider_id,
         $provider_user_id,
-        $request
+        $request,
+        bool $provider_confirmed = false,
+        ?string $verified_email = null
     ) {
         $account = Account::where('provider_id', $provider_id)
             ->where('provider_user_id', $provider_user_id)
@@ -436,9 +489,25 @@ class UsersController extends APIController
             }
         }
 
-        // Before erroring when autocreate=false, check if a user with this email exists
-        if (!$user && $request->email) {
-            $user = User::with('accounts', 'profile')->where('email', $request->email)->first();
+        // Before erroring when autocreate=false, check if a user with this email exists.
+        // When the provider confirmed the token, only the email the provider confirmed is used:
+        // the request email is not proof that the caller owns that account.
+        $lookup_email = $provider_confirmed ? $verified_email : $request->email;
+        if (!$user && $lookup_email) {
+            $user = User::with('accounts', 'profile')->where('email', $lookup_email)->first();
+        }
+
+        // No confirmed email, but the request names an existing user's email: the provider
+        // account cannot be linked to that user safely. The user signs in with the password
+        // and links the provider account instead.
+        if (!$user && $provider_confirmed && !$verified_email && $request->email
+            && User::where('email', $request->email)->exists()
+        ) {
+            Log::info(
+                'social provider login refused: request email belongs to an existing user and the provider' .
+                ' did not confirm an email. provider_id: ' . $provider_id
+            );
+            return false;
         }
 
         // Return null (401) only when autocreate is false AND no user exists for this email
@@ -466,7 +535,7 @@ class UsersController extends APIController
                 'name' => $request->name,
                 'first_name' => $request->first_name,
                 'last_name' => $request->last_name,
-                'email' => $request->email,
+                'email' => $provider_confirmed && $verified_email ? $verified_email : $request->email,
                 'activated' => 0,
                 'password' => \Hash::make(Str::random(10))
             ]);
