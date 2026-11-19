@@ -15,6 +15,7 @@ use App\Models\User\Study\Highlight;
 use App\Models\User\Study\HighlightColor;
 use App\Models\User\Study\Note;
 use App\Models\User\User;
+use App\Services\Auth\SignInLimiter;
 use App\Transformers\Serializers\BookmarkArraySerializer;
 use App\Transformers\Serializers\HighlightArraySerializer;
 use App\Transformers\Serializers\NoteArraySerializer;
@@ -135,6 +136,16 @@ class UsersControllerV2 extends APIController
                 return $this->setStatusCode(422)->replyWithError(trans('api.auth_errors_twitter_stateless'));
             }
 
+            // Failed sign-ins are counted per account, whatever the IP; checked before the password.
+            $signin_limiter = app(SignInLimiter::class);
+            if ($email && $signin_limiter->tooManyAttempts($email)) {
+                $retry_after = $signin_limiter->availableIn($email);
+                return $this->replyWithTooManyAttempts(
+                    trans('auth.throttle', ['seconds' => $retry_after]),
+                    $retry_after
+                );
+            }
+
             if ($email) {
                 $user = User::where('email', $email)->first();
             } elseif ($provider) {
@@ -148,6 +159,14 @@ class UsersControllerV2 extends APIController
                 $newPassword = \Hash::check($password, $user->password);
                 if (!$oldPassword && !$newPassword) {
                     $user = false;
+                }
+            }
+
+            if ($email) {
+                if ($user) {
+                    $signin_limiter->clear($email);
+                } else {
+                    $signin_limiter->hit($email);
                 }
             }
 

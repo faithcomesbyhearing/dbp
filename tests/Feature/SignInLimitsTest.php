@@ -1,0 +1,347 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Mail\EmailPasswordReset;
+use App\Services\Auth\SignInLimiter;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
+use Tests\Feature\Concerns\UserOwnershipFixtures;
+use Tests\TestCase;
+
+/**
+ * @group signin_limits
+ */
+class SignInLimitsTest extends TestCase
+{
+    use UserOwnershipFixtures;
+
+    private const MAX_FAILED_SIGNINS = 3;
+    private const RESET_EXPIRE_MINUTES = 30;
+    private const USER_A_PASSWORD = 'signin-limit-test-password-a';
+    private const USER_B_PASSWORD = 'signin-limit-test-password-b';
+
+    /** @var string[] rate limiter keys used by the test */
+    private array $limiterKeys = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $language_id = (int) DB::connection('dbp')->table('languages')->where('iso', 'eng')->value('id');
+        if ($language_id === 0) {
+            $this->markTestSkipped('Needs the English language row (iso eng) in the dbp database.');
+        }
+
+        $this->createUserOwnershipFixtures();
+
+        $users = DB::connection('dbp_users')->table('users');
+        $users->clone()->where('id', $this->userAId)->update(['password' => bcrypt(self::USER_A_PASSWORD)]);
+        $users->clone()->where('id', $this->userBId)->update(['password' => bcrypt(self::USER_B_PASSWORD)]);
+
+        config([
+            'auth.signin_limit.max_failed_attempts' => self::MAX_FAILED_SIGNINS,
+            'auth.signin_limit.lockout_minutes' => 15,
+            'auth.password_reset_limit.max_requests_per_email' => 2,
+            'auth.password_reset_limit.max_requests_per_ip' => 20,
+            'auth.password_reset_limit.decay_minutes' => 60,
+            'auth.passwords.users.expire' => self::RESET_EXPIRE_MINUTES,
+        ]);
+
+        Mail::fake();
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (array_unique($this->limiterKeys) as $key) {
+            RateLimiter::clear($key);
+        }
+        $this->deleteUserOwnershipFixtures();
+
+        parent::tearDown();
+    }
+
+    /** @test */
+    public function a_password_reset_request_over_the_limit_returns_429()
+    {
+        $this->rememberResetKeys($this->userAEmail, '10.20.0.1');
+
+        foreach ([1, 2] as $attempt) {
+            $response = $this->requestPasswordReset($this->userAEmail, '10.20.0.1');
+            $this->assertSame(200, $response->getStatusCode(), 'Reset request ' . $attempt . ' is within the limit.');
+        }
+
+        $response = $this->requestPasswordReset($this->userAEmail, '10.20.0.1');
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertNotEmpty($response->headers->get('Retry-After'));
+        $this->assertSame(429, $response->json('error.status_code'));
+
+        // A new IP does not lift the per-email limit.
+        $this->rememberResetKeys($this->userAEmail, '10.20.0.2');
+        $this->assertSame(429, $this->requestPasswordReset($this->userAEmail, '10.20.0.2')->getStatusCode());
+
+        Mail::assertSent(EmailPasswordReset::class, 2);
+    }
+
+    /** @test */
+    public function the_web_reset_request_form_over_the_limit_returns_429_with_the_message()
+    {
+        $this->rememberResetKeys($this->userAEmail, '10.20.2.1');
+        $data = ['email' => $this->userAEmail, 'project_id' => $this->projectId];
+
+        foreach ([1, 2] as $attempt) {
+            $response = $this->withServerVariables(['REMOTE_ADDR' => '10.20.2.1'])->post(route('password.email'), $data);
+            $this->assertSame(200, $response->getStatusCode(), 'Web reset request ' . $attempt . ' is within the limit.');
+        }
+
+        $response = $this->withServerVariables(['REMOTE_ADDR' => '10.20.2.1'])->post(route('password.email'), $data);
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertNotEmpty($response->headers->get('Retry-After'));
+        $response->assertSee('Too many password reset requests.');
+
+        Mail::assertSent(EmailPasswordReset::class, 2);
+    }
+
+    /** @test */
+    public function password_reset_requests_from_one_ip_over_the_limit_return_429()
+    {
+        config(['auth.password_reset_limit.max_requests_per_ip' => 2]);
+        $this->rememberResetKeys($this->userAEmail, '10.20.1.1');
+        $this->rememberResetKeys($this->userBEmail, '10.20.1.1');
+
+        $this->assertSame(200, $this->requestPasswordReset($this->userAEmail, '10.20.1.1')->getStatusCode());
+        $this->assertSame(200, $this->requestPasswordReset($this->userBEmail, '10.20.1.1')->getStatusCode());
+        $this->assertSame(429, $this->requestPasswordReset($this->userBEmail, '10.20.1.1')->getStatusCode());
+
+        Mail::assertSent(EmailPasswordReset::class, 2);
+    }
+
+    /** @test */
+    public function failed_sign_ins_lock_the_account_whatever_the_ip()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        $this->limiterKeys[] = $this->signInKey($this->userBEmail);
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $response = $this->signIn($this->userAEmail, 'wrong-password-' . $attempt, '10.30.0.' . $attempt, [
+                'X-Forwarded-For' => '172.16.0.' . $attempt,
+            ]);
+            $this->assertSame(401, $response->getStatusCode(), 'Failed sign-in ' . $attempt . ' is refused as before.');
+        }
+
+        // The correct password from a new IP is refused while the account is locked.
+        $response = $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.30.1.1', [
+            'X-Forwarded-For' => '172.16.1.1',
+        ]);
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertNotEmpty($response->headers->get('Retry-After'));
+        $this->assertSame(429, $response->json('error.status_code'));
+
+        // The same email in other letter case is the same account.
+        $this->assertSame(
+            429,
+            $this->signIn(strtoupper($this->userAEmail), self::USER_A_PASSWORD, '10.30.1.2')->getStatusCode()
+        );
+
+        // Another account is not affected.
+        $response = $this->signIn($this->userBEmail, self::USER_B_PASSWORD, '10.30.0.1');
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userBId, (int) $response->json('id'));
+    }
+
+    /** @test */
+    public function a_successful_sign_in_clears_the_failed_count()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+
+        for ($attempt = 1; $attempt < self::MAX_FAILED_SIGNINS; $attempt++) {
+            $this->assertSame(401, $this->signIn($this->userAEmail, 'wrong-password', '10.40.0.1')->getStatusCode());
+        }
+        $this->assertSame(200, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.40.0.1')->getStatusCode());
+
+        // The count starts again: the account takes the full number of failures before it locks.
+        for ($attempt = 1; $attempt < self::MAX_FAILED_SIGNINS; $attempt++) {
+            $this->assertSame(401, $this->signIn($this->userAEmail, 'wrong-password', '10.40.0.1')->getStatusCode());
+        }
+        $this->assertSame(200, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.40.0.1')->getStatusCode());
+    }
+
+    /** @test */
+    public function unknown_emails_are_counted_like_known_ones()
+    {
+        $unknown_email = 'signin-limit-unknown-' . Str::lower(Str::random(12)) . '@example.test';
+        $this->limiterKeys[] = $this->signInKey($unknown_email);
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $this->assertSame(401, $this->signIn($unknown_email, 'any-password', '10.50.0.1')->getStatusCode());
+        }
+        $this->assertSame(429, $this->signIn($unknown_email, 'any-password', '10.50.0.2')->getStatusCode());
+    }
+
+    /** @test */
+    public function failed_v2_sign_ins_lock_the_account_too()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        config(['services.bibleIs.key' => 'signin-limit-test-key', 'services.bibleIs.secret' => 'signin-limit-test-secret']);
+        $hash = md5(date('m/d/Y') . 'signin-limit-test-key' . 'signin-limit-test-secret');
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $response = $this->signInV2($this->userAEmail, 'wrong-password', $hash, '10.60.0.' . $attempt);
+            $this->assertNotSame(429, $response->getStatusCode(), 'Failed v2 sign-in ' . $attempt . ' is not limited yet.');
+        }
+
+        $response = $this->signInV2($this->userAEmail, self::USER_A_PASSWORD, $hash, '10.60.1.1');
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertNotEmpty($response->headers->get('Retry-After'));
+
+        // The v4 sign-in shares the same count.
+        $this->assertSame(429, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.60.1.2')->getStatusCode());
+    }
+
+    /** @test */
+    public function an_expired_reset_token_is_refused_and_the_password_stays()
+    {
+        $token = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES + 1));
+        $password_before = $this->passwordHash($this->userAId);
+
+        $response = $this->resetPassword($this->userAEmail, $token, 'new-password-after-expiry');
+
+        $this->assertSame(401, $response->getStatusCode());
+        $response->assertJson(['error' => ['message' => trans('auth.no_matching_token'), 'status_code' => 401]]);
+        $this->assertSame($password_before, $this->passwordHash($this->userAId));
+        $this->assertFalse(
+            DB::connection('dbp_users')->table('password_resets')->where('token', $token)->exists(),
+            'The expired token is removed.'
+        );
+    }
+
+    /** @test */
+    public function a_fresh_reset_token_still_changes_the_password()
+    {
+        $token = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES - 5));
+        $password_before = $this->passwordHash($this->userAId);
+
+        $response = $this->resetPassword($this->userAEmail, $token, 'new-password-fresh-token');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNotSame($password_before, $this->passwordHash($this->userAId));
+        $this->assertTrue(\Hash::check('new-password-fresh-token', $this->passwordHash($this->userAId)));
+        $this->assertFalse(DB::connection('dbp_users')->table('password_resets')->where('token', $token)->exists());
+    }
+
+    /** @test */
+    public function the_reset_form_for_an_expired_token_shows_the_no_matching_token_page()
+    {
+        $expired = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES + 1));
+
+        $response = $this->get(route('password.reset', ['reset_token' => $expired]));
+
+        $response->assertSee(trans('auth.no_matching_token'));
+        $response->assertSee(trans('auth.invalid_token_hint'));
+    }
+
+    /** @test */
+    public function the_reset_token_expiry_falls_back_to_the_default_for_values_below_one()
+    {
+        config(['auth.passwords.users.expire' => 0]);
+        $token = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(30));
+        $this->assertFalse(\App\Models\User\PasswordReset::where('token', $token)->first()->isExpired());
+
+        $token_old = $this->createResetToken($this->userBEmail, Carbon::now()->subMinutes(61));
+        $this->assertTrue(\App\Models\User\PasswordReset::where('token', $token_old)->first()->isExpired());
+    }
+
+    private function signIn(string $email, string $password, string $remote_addr, array $headers = []): TestResponse
+    {
+        return $this->send('POST', 'v4_internal_user.login', ['v' => 4], [
+            'email' => $email,
+            'password' => $password,
+        ], $remote_addr, $headers);
+    }
+
+    private function signInV2(string $email, string $password, string $hash, string $remote_addr): TestResponse
+    {
+        return $this->send('POST', 'v2_user_login', ['v' => 2], [
+            'email' => $email,
+            'password' => $password,
+            'hash' => $hash,
+        ], $remote_addr);
+    }
+
+    private function requestPasswordReset(string $email, string $remote_addr): TestResponse
+    {
+        return $this->send('POST', 'v4_internal_user.password_email', ['v' => 4], [
+            'email' => $email,
+            'project_id' => $this->projectId,
+        ], $remote_addr);
+    }
+
+    private function resetPassword(string $email, string $token, string $new_password): TestResponse
+    {
+        return $this->send('POST', 'v4_internal_user.password_reset', ['v' => 4], [
+            'email' => $email,
+            'project_id' => $this->projectId,
+            'token_id' => $token,
+            'new_password' => $new_password,
+            'new_password_confirmation' => $new_password,
+        ], '10.70.0.1');
+    }
+
+    /**
+     * Calls the API like a separate production request from the given IP: route controllers are
+     * not reused between calls, so a status code set by one call cannot leak into the next.
+     */
+    private function send(
+        string $method,
+        string $route_name,
+        array $route_params,
+        array $data,
+        string $remote_addr,
+        array $headers = []
+    ): TestResponse {
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+        Auth::forgetGuards();
+
+        $url = route($route_name, array_merge($route_params, ['key' => $this->apiKey]));
+
+        return $this->withServerVariables(['REMOTE_ADDR' => $remote_addr])->json($method, $url, $data, $headers);
+    }
+
+    private function createResetToken(string $email, Carbon $created_at): string
+    {
+        $token = Str::random(64);
+        // Inserted directly: the model always stamps created_at with the current time.
+        DB::connection('dbp_users')->table('password_resets')->insert([
+            'email' => $email,
+            'token' => $token,
+            'created_at' => $created_at->toDateTimeString(),
+        ]);
+        $this->recordCreatedRow('dbp_users', 'password_resets', $token, 'token');
+
+        return $token;
+    }
+
+    private function passwordHash(int $user_id): string
+    {
+        return (string) DB::connection('dbp_users')->table('users')->where('id', $user_id)->value('password');
+    }
+
+    private function signInKey(string $email): string
+    {
+        return app(SignInLimiter::class)->key($email);
+    }
+
+    private function rememberResetKeys(string $email, string $ip): void
+    {
+        $this->limiterKeys[] = 'password-reset:' . sha1(strtolower(trim($email)));
+        $this->limiterKeys[] = 'password-reset-ip:' . $ip;
+    }
+}
