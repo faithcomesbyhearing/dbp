@@ -212,9 +212,24 @@ class PasswordsController extends APIController
             return $this->setStatusCode(HttpResponse::HTTP_NOT_FOUND)->replyWithError(trans('api.users_errors_404'));
         }
 
-        $password_match = \Hash::check($request->old_password, $user->password);
-        if ($request->old_password && !$password_match) {
-            return $this->setStatusCode(HttpResponse::HTTP_UNAUTHORIZED)->replyWithError(trans('auth.failed'));
+        // A check of the old password counts as a sign-in attempt for the per-account limit.
+        if ($request->old_password) {
+            $signin_limiter = app(SignInLimiter::class);
+            if ($signin_limiter->tooManyAttempts((string) $user->email)) {
+                $retry_after = $signin_limiter->availableIn((string) $user->email);
+                return $this->replyWithTooManyAttempts(
+                    trans('auth.throttle', ['seconds' => $retry_after]),
+                    $retry_after
+                );
+            }
+
+            $password_match = is_string($request->old_password)
+                && \Hash::check($request->old_password, $user->password);
+            if (!$password_match) {
+                $signin_limiter->hit((string) $user->email);
+                return $this->setStatusCode(HttpResponse::HTTP_UNAUTHORIZED)->replyWithError(trans('auth.failed'));
+            }
+            $signin_limiter->clear((string) $user->email);
         }
 
         $new_password = $request->new_password;
@@ -269,7 +284,14 @@ class PasswordsController extends APIController
         $max_per_ip = SignInLimiter::positiveConfig('auth.password_reset_limit.max_requests_per_ip', 20);
         $decay_seconds = SignInLimiter::positiveConfig('auth.password_reset_limit.decay_minutes', 60) * 60;
 
-        $email_key = 'password-reset:' . sha1(strtolower(trim((string) $request->input('email'))));
+        $email = $request->input('email');
+        if ($email !== null && !is_string($email)) {
+            // email[]=...: not an email address; also keeps the array out of the key and the lookup.
+            return $this->setStatusCode(HttpResponse::HTTP_UNPROCESSABLE_ENTITY)
+                ->replyWithError(trans('validation.email', ['attribute' => 'email']));
+        }
+
+        $email_key = 'password-reset:' . sha1(strtolower(trim((string) $email)));
         $ip_key = 'password-reset-ip:' . $request->ip();
 
         $limits = [$email_key => $max_per_email, $ip_key => $max_per_ip];

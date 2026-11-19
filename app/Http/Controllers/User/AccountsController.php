@@ -4,10 +4,13 @@ namespace App\Http\Controllers\User;
 
 use App\Http\Controllers\APIController;
 
+use App\Http\Middleware\UserTokenOwner;
 use App\Models\User\Account;
 use App\Models\User\ProjectMember;
 use App\Models\User\User;
+use App\Services\Auth\SocialTokenVerifier;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Validator;
 
 class AccountsController extends APIController
@@ -78,7 +81,15 @@ class AccountsController extends APIController
      *          @OA\MediaType(mediaType="application/json",
      *              @OA\Schema(
      *                  @OA\Property(property="provider_id", type="string"),
-     *                  @OA\Property(property="provider_user_id",type="string")
+     *                  @OA\Property(property="provider_user_id",type="string"),
+     *                  @OA\Property(
+     *                      property="provider_token",
+     *                      type="string",
+     *                      description="Only for a call without the user's api_token (API key on the account link
+     *                                   grace list): the provider's token (Google ID token, Facebook access token).
+     *                                   The provider must confirm it for `provider_user_id` and confirm the user's
+     *                                   email, otherwise the call returns 401."
+     *                  )
      *              )
      *          )
      *     ),
@@ -103,6 +114,13 @@ class AccountsController extends APIController
         $user = $this->verifyProjectUserConnection($this->requestUserId());
         if (!$user instanceof User) {
             return $user;
+        }
+
+        if (UserTokenOwner::graceScope($request) !== null) {
+            $unconfirmed = $this->unconfirmedGraceLink($request, $user);
+            if ($unconfirmed) {
+                return $unconfirmed;
+            }
         }
 
         $account = $user->accounts()->updateOrCreate([
@@ -218,6 +236,38 @@ class AccountsController extends APIController
 
         $account->delete();
         return $this->reply($user->accounts->all());
+    }
+
+    /**
+     * A link made without the user's own token (grace list) names its user only by user_id, so the
+     * caller must prove the link is the user's: the provider must confirm provider_token for
+     * provider_user_id and confirm an email that is the user's email. Otherwise anyone could link
+     * their own provider account to another user and then sign in as that user with it.
+     *
+     * Returns the 401 reply when the link is not confirmed, otherwise null.
+     *
+     * @return \Illuminate\Http\JsonResponse|null
+     */
+    private function unconfirmedGraceLink(Request $request, User $user)
+    {
+        $provider_token = $request->input('provider_token');
+        $verified = app(SocialTokenVerifier::class)->verify(
+            (string) $request->input('provider_id'),
+            is_string($provider_token) ? $provider_token : null,
+            (string) $request->input('provider_user_id')
+        );
+
+        $user_email = strtolower(trim((string) $user->email));
+        $confirmed_email = $verified !== null ? strtolower(trim((string) $verified['email'])) : '';
+        if ($verified === null || $user_email === '' || $confirmed_email !== $user_email) {
+            Log::warning(
+                'account link without a user token refused: the provider did not confirm the account for' .
+                ' the user. provider_id: ' . $request->input('provider_id') . ', user_id: ' . $user->id
+            );
+            return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+        }
+
+        return null;
     }
 
     /**

@@ -136,6 +136,11 @@ class UsersControllerV2 extends APIController
                 return $this->setStatusCode(422)->replyWithError(trans('api.auth_errors_twitter_stateless'));
             }
 
+            // An email that is not a string (email[]=...) cannot sign in.
+            if ($email && !is_string($email)) {
+                return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+            }
+
             // Failed sign-ins are counted per account, whatever the IP; checked before the password.
             $signin_limiter = app(SignInLimiter::class);
             if ($email && $signin_limiter->tooManyAttempts($email)) {
@@ -154,7 +159,9 @@ class UsersControllerV2 extends APIController
                 })->first();
             }
 
-            if ($user && $email) {
+            if ($user && $email && is_array($password)) {
+                $user = false;
+            } elseif ($user && $email) {
                 $oldPassword = \Hash::check(md5($password), $user->password);
                 $newPassword = \Hash::check($password, $user->password);
                 if (!$oldPassword && !$newPassword) {
