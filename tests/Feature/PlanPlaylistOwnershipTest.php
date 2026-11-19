@@ -233,6 +233,60 @@ class PlanPlaylistOwnershipTest extends TestCase
      * @group plan_playlist_ownership
      * @test
      */
+    public function following_a_draft_playlist_is_forbidden_to_everyone_but_its_owner(): void
+    {
+        $playlist_id = $this->createPlaylist($this->userAId, true);
+        $this->createPlaylistItem($playlist_id);
+        $followers = function (int $user_id) use ($playlist_id) {
+            return DB::connection('dbp_users')->table('playlists_followers')
+                ->where('playlist_id', $playlist_id)->where('user_id', $user_id)->count();
+        };
+
+        foreach (['follow' => 'true', 'unfollow' => 'false'] as $label => $follow) {
+            $response = $this->request(
+                'POST',
+                'v4_internal_playlists.follow',
+                ['playlist_id' => $playlist_id, 'follow' => $follow],
+                [],
+                $this->userBToken
+            );
+            $this->assertNotPublished($response, 'Draft playlist ' . $label . ' with the token of user B');
+            $this->assertArrayNotHasKey('items', (array) $response->json(), 'No items of the draft are returned.');
+        }
+        $this->assertSame(0, $followers($this->userBId), 'User B does not follow the draft.');
+
+        // A follower of a playlist that went back to draft can still stop following it.
+        DB::connection('dbp_users')->table('playlists_followers')->insert([
+            'playlist_id' => $playlist_id,
+            'user_id' => $this->userBId,
+        ]);
+        $this->assertNotPublished(
+            $this->request('POST', 'v4_internal_playlists.follow', ['playlist_id' => $playlist_id, 'follow' => 'false'], [], $this->userBToken),
+            'Unfollowing a draft playlist with the token of user B'
+        );
+        $this->assertSame(0, $followers($this->userBId), 'The follower record of user B is removed.');
+
+        // The owner sees no change.
+        $this->request('POST', 'v4_internal_playlists.follow', ['playlist_id' => $playlist_id, 'follow' => 'false'], [], $this->userAToken)
+            ->assertStatus(200)
+            ->assertJsonPath('id', $playlist_id);
+
+        // A published playlist can still be followed by other users.
+        $published_id = $this->createPlaylist($this->userAId, false);
+        $this->request('POST', 'v4_internal_playlists.follow', ['playlist_id' => $published_id, 'follow' => 'true'], [], $this->userBToken)
+            ->assertStatus(200)
+            ->assertJsonPath('id', $published_id);
+        $this->assertSame(
+            1,
+            DB::connection('dbp_users')->table('playlists_followers')
+                ->where('playlist_id', $published_id)->where('user_id', $this->userBId)->count()
+        );
+    }
+
+    /**
+     * @group plan_playlist_ownership
+     * @test
+     */
     public function a_published_playlist_is_readable_by_other_users(): void
     {
         $playlist_id = $this->createPlaylist($this->userAId, false);

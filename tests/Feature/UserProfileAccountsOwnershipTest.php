@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Services\Auth\SocialTokenVerifier;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Tests\Feature\Concerns\UserOwnershipFixtures;
 use Tests\TestCase;
@@ -13,6 +15,8 @@ class UserProfileAccountsOwnershipTest extends TestCase
 
     private const FORBIDDEN_MESSAGE = 'This user token does not belong to the requested user.';
     private const GRACE_FORBIDDEN_MESSAGE = 'Email and password can only be changed with the user\'s own token.';
+
+    private const CONFIRMED_PROVIDER_TOKEN = 'ownership-test-confirmed-provider-token';
 
     private string $userBProviderUserId = 'ownership-test-b-provider-user';
 
@@ -163,10 +167,13 @@ class UserProfileAccountsOwnershipTest extends TestCase
     public function a_key_on_the_account_link_grace_list_links_without_a_token_for_that_call_only(): void
     {
         config(['auth.user_token_grace.account_link' => 'some-other-key, ' . $this->apiKey]);
+        $this->confirmProviderTokens($this->userAEmail);
         $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
 
-        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + ['provider_user_id' => 'grace-link'])
-            ->assertStatus(200);
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + [
+            'provider_user_id' => 'grace-link',
+            'provider_token' => self::CONFIRMED_PROVIDER_TOKEN,
+        ])->assertStatus(200);
         $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
 
         // The link grace does not cover unlink, profile update, list or update.
@@ -192,22 +199,103 @@ class UserProfileAccountsOwnershipTest extends TestCase
      * @group user_ownership
      * @test
      */
+    public function a_link_without_a_user_token_needs_a_provider_token_confirmed_for_the_users_email(): void
+    {
+        config(['auth.user_token_grace.account_link' => $this->apiKey]);
+        $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+
+        // The provider confirms the token, but for an email that is not user A's (the caller's own account).
+        $this->confirmProviderTokens('someone-else@example.test');
+        $refused = [
+            'no provider token' => [],
+            'unconfirmed provider token' => ['provider_token' => 'not-confirmed'],
+            'provider token for another email' => ['provider_token' => self::CONFIRMED_PROVIDER_TOKEN],
+        ];
+        foreach ($refused as $label => $token) {
+            $response = $this->callApi(
+                'POST',
+                'v4_internal_user_accounts.store',
+                [],
+                $account + ['provider_user_id' => 'grace-link'] + $token
+            );
+            $this->assertSame(401, $response->getStatusCode(), 'Grace link with ' . $label . ' must return 401.');
+        }
+
+        // Nor can user B's existing link be taken over by naming user B.
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], [
+            'user_id' => $this->userBId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'test',
+            'provider_user_id' => 'attacker-provider-user',
+            'provider_token' => self::CONFIRMED_PROVIDER_TOKEN,
+        ])->assertStatus(401);
+
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+        $this->assertDatabaseHas('user_accounts', [
+            'user_id' => $this->userBId,
+            'provider_id' => 'test',
+            'provider_user_id' => $this->userBProviderUserId,
+        ], 'dbp_users');
+
+        // A user token needs no provider token, as before. A new controller, as in a separate request.
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+        $this->callApi(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'own-token-link'],
+            $this->userAToken
+        )->assertStatus(200);
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
     public function a_key_removed_from_the_grace_list_is_unauthorized_again(): void
     {
         $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
 
         config(['auth.user_token_grace.account_link' => $this->apiKey]);
-        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + ['provider_user_id' => 'grace-link'])
-            ->assertStatus(200);
+        $this->confirmProviderTokens($this->userAEmail);
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + [
+            'provider_user_id' => 'grace-link',
+            'provider_token' => self::CONFIRMED_PROVIDER_TOKEN,
+        ])->assertStatus(200);
 
         config([
             'auth.user_token_grace.account_link' => '',
             'auth.user_token_grace.account_unlink' => '',
         ]);
-        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + ['provider_user_id' => 'grace-link-2'])
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + [
+            'provider_user_id' => 'grace-link-2',
+            'provider_token' => self::CONFIRMED_PROVIDER_TOKEN,
+        ])
             ->assertStatus(401)
             ->assertJson(['status_code' => 401]);
         $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_profile_update_cannot_move_the_profile_to_another_user(): void
+    {
+        $profiles = DB::connection('dbp_users')->table('profiles');
+        $profiles->clone()->whereIn('user_id', [$this->userAId, $this->userBId])->delete();
+
+        $this->updateProfile($this->userAId, [
+            'profile' => ['user_id' => $this->userBId, 'bio' => 'Bio of user A'],
+        ], $this->userAToken)->assertStatus(200);
+
+        $this->assertSame('Bio of user A', $profiles->clone()->where('user_id', $this->userAId)->value('bio'));
+        $this->assertFalse(
+            $profiles->clone()->where('user_id', $this->userBId)->exists(),
+            'User B gets no profile from user A.'
+        );
     }
 
     /**
@@ -316,6 +404,28 @@ class UserProfileAccountsOwnershipTest extends TestCase
     /**
      * PUT users/{user_id} with the fields a client sends: the stored email unless the data changes it.
      */
+    /**
+     * The provider confirms CONFIRMED_PROVIDER_TOKEN for any provider user id, with the given email.
+     */
+    private function confirmProviderTokens(?string $email): void
+    {
+        $this->app->instance(SocialTokenVerifier::class, new class($email, self::CONFIRMED_PROVIDER_TOKEN) extends SocialTokenVerifier {
+            private ?string $email;
+            private string $token;
+
+            public function __construct(?string $email, string $token)
+            {
+                $this->email = $email;
+                $this->token = $token;
+            }
+
+            public function verify(string $provider, ?string $token, string $provider_user_id): ?array
+            {
+                return $token === $this->token ? ['sub' => $provider_user_id, 'email' => $this->email] : null;
+            }
+        });
+    }
+
     private function updateProfile(int $user_id, array $data, ?string $user_token = null): TestResponse
     {
         $data += [

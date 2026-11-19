@@ -1051,8 +1051,8 @@ class PlansController extends APIController
         $plan = Plan::where('id', (int) $plan_id)->first();
 
         // Unlike save(), a draft is not refused: its creator can turn a published plan back into a draft after others
-        // saved it, and Plan Details and library search still show it to them, so they must be able to unsave it.
-        // Removing a record is safe for a draft; only creating one is not.
+        // saved it. Plan Details then returns 404 to them, but their saved record stays, so they must still be able
+        // to unsave it. Removing a record is safe for a draft; only creating one is not.
         if (!$plan) {
             return $this->setStatusCode(404)->replyWithError('Plan Not Found');
         }

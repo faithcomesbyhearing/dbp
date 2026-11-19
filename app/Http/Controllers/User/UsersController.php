@@ -22,6 +22,7 @@ use App\Services\Auth\SocialTokenVerifier;
 use App\Traits\CheckProjectMembership;
 use App\Transformers\UserTransformer;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 
 use Log;
@@ -293,6 +294,11 @@ class UsersController extends APIController
                 return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
             }
         } elseif ($email) {
+            // An email that is not a string (email[]=...) cannot sign in.
+            if (!is_string($email)) {
+                return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+            }
+
             // Failed sign-ins are counted per account, whatever the IP; checked before the password.
             $signin_limiter = app(SignInLimiter::class);
             if ($signin_limiter->tooManyAttempts($email)) {
@@ -304,7 +310,7 @@ class UsersController extends APIController
             }
 
             $password = checkParam('password');
-            $user = $this->loginWithEmail($email, $password);
+            $user = is_array($password) ? false : $this->loginWithEmail($email, $password);
             if ($user) {
                 $signin_limiter->clear($email);
             } else {
@@ -827,8 +833,9 @@ class UsersController extends APIController
                 ->first();
         }
 
-        if ($request->profile) {
-            $user->profile->fill($request->profile);
+        if ($request->profile && is_array($request->profile)) {
+            // The profile belongs to the user of the path: its key and timestamps are not taken from the request.
+            $user->profile->fill(Arr::except($request->profile, ['user_id', 'created_at', 'updated_at']));
             if (isset($user->profile['country_id'])) {
                 $valid_country_id = Profile::IsValidCountry($user->profile['country_id']);
                 if (!$valid_country_id) {
@@ -1134,7 +1141,29 @@ class UsersController extends APIController
 
         $email = checkParam('email');
         $password = checkParam('password');
+        if (!is_string($email) || $email === '' || is_array($password)) {
+            return redirect()
+                ->back()
+                ->withErrors(['auth.failed' => trans('auth.failed')])
+                ->withInput();
+        }
+
+        // The same per-account limit as the API sign-in, so a locked account stays locked here.
+        $signin_limiter = app(SignInLimiter::class);
+        if ($signin_limiter->tooManyAttempts($email)) {
+            $retry_after = $signin_limiter->availableIn($email);
+            return $this->replyWithTooManyAttempts(
+                trans('auth.throttle', ['seconds' => $retry_after]),
+                $retry_after
+            );
+        }
+
         $user = $this->loginWithEmail($email, $password);
+        if ($user) {
+            $signin_limiter->clear($email);
+        } else {
+            $signin_limiter->hit($email);
+        }
 
         if (!$user) {
             return redirect()

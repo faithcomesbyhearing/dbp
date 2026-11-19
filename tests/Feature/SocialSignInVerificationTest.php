@@ -366,6 +366,68 @@ class SocialSignInVerificationTest extends TestCase
         $this->assertSame(401, $response->getStatusCode());
     }
 
+    /** @test */
+    public function a_grace_link_for_another_user_cannot_be_used_to_sign_in_as_that_user()
+    {
+        $this->fakeProviders();
+        config([
+            'auth.compat_users.api_keys.user_data_access' => $this->apiKey,
+            'auth.user_token_grace.account_link' => $this->apiKey,
+        ]);
+
+        // The attacker's own Google account, confirmed by Google, with the attacker's own email.
+        $attacker_sub = 'google-attacker-' . Str::lower(Str::random(12));
+        $attacker_token = $this->googleToken($attacker_sub, [
+            'email' => $this->newEmail(),
+            'email_verified' => true,
+        ]);
+
+        // Linking it to user B without user B's token is refused, so no link is written.
+        $response = $this->callWithoutController('POST', 'v4_internal_user_accounts.store', [
+            'user_id' => $this->userBId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'google',
+            'provider_user_id' => $attacker_sub,
+            'provider_token' => $attacker_token,
+        ]);
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertFalse(
+            DB::connection('dbp_users')->table('user_accounts')->where('provider_user_id', $attacker_sub)->exists()
+        );
+
+        // The attacker's valid token then signs in only as the attacker, never as user B.
+        $response = $this->socialSignIn('google', $attacker_sub, $attacker_token);
+        $this->assertNotSame($this->userBId, (int) $response->json('id'));
+        $this->assertFalse(
+            DB::connection('dbp_users')->table('user_accounts')
+                ->where('user_id', $this->userBId)->where('provider_user_id', $attacker_sub)->exists()
+        );
+
+        // A grace link with a token Google confirms for user B's own email is still accepted.
+        $user_b_sub = 'google-b-' . Str::lower(Str::random(12));
+        $response = $this->callWithoutController('POST', 'v4_internal_user_accounts.store', [
+            'user_id' => $this->userBId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'google',
+            'provider_user_id' => $user_b_sub,
+            'provider_token' => $this->googleToken($user_b_sub, ['email' => $this->userBEmail, 'email_verified' => true]),
+        ]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue(
+            DB::connection('dbp_users')->table('user_accounts')
+                ->where('user_id', $this->userBId)->where('provider_user_id', $user_b_sub)->exists()
+        );
+    }
+
+    private function callWithoutController(string $method, string $route_name, array $data): TestResponse
+    {
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+
+        return $this->callApi($method, $route_name, [], $data);
+    }
+
     private function socialSignIn(string $provider, string $provider_user_id, ?string $token, array $extra = []): TestResponse
     {
         $data = array_merge([
