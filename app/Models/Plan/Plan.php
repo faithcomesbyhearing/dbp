@@ -156,6 +156,23 @@ class Plan extends Model
         return $this->belongsTo(User::class)->select('id', 'name');
     }
 
+    /**
+     * A draft plan is visible only to its owner; a published plan to everyone.
+     * Read through getAttribute(): the declared documentation properties hide the attributes inside the class.
+     *
+     * @param int|null $user_id
+     *
+     * @return bool
+     */
+    public function isVisibleTo(?int $user_id) : bool
+    {
+        if (!$this->getAttribute('draft')) {
+            return true;
+        }
+
+        return !empty($user_id) && (int) $this->getAttribute('user_id') === (int) $user_id;
+    }
+
     public function days()
     {
         return $this->hasMany(PlanDay::class)->orderBy('order_column');
