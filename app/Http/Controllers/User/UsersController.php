@@ -4,6 +4,7 @@ namespace App\Http\Controllers\User;
 
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 use App\Http\Controllers\APIController;
+use App\Http\Middleware\UserTokenOwner;
 use App\Mail\ProjectVerificationEmail;
 
 use App\Models\User\Project;
@@ -652,6 +653,16 @@ class UsersController extends APIController
             );
         }
 
+        // Without the user's own token (grace list), email and password stay as they are
+        if (UserTokenOwner::graceScope($request) !== null
+            && ($request->has('password')
+                || ($request->has('email') && $request->email !== $user->email))
+        ) {
+            return $this->setStatusCode(HttpResponse::HTTP_FORBIDDEN)->replyWithError(
+                'Email and password can only be changed with the user\'s own token.'
+            );
+        }
+
         // Validate Request
         $invalidRequest = $this->validateUser($user->email !== $request->email);
         if ($invalidRequest) {
@@ -713,7 +724,15 @@ class UsersController extends APIController
 
         // Fetch Data
         $user
-            ->fill($request->except(['v', 'key', 'pretty', 'project_id']))
+            ->fill($request->only([
+                'name',
+                'first_name',
+                'last_name',
+                'email',
+                'password',
+                'notes',
+                'freshchat_restore_id',
+            ]))
             ->save();
 
         if (!$user->profile) {

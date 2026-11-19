@@ -6,6 +6,7 @@ use App\Http\Controllers\APIController;
 
 use App\Models\User\Account;
 use App\Models\User\ProjectMember;
+use App\Models\User\User;
 use Illuminate\Http\Request;
 use Validator;
 
@@ -51,9 +52,12 @@ class AccountsController extends APIController
      */
     public function index()
     {
-        $result = $this->verifyProjectUserConnection();
+        $user = $this->verifyProjectUserConnection($this->requestUserId());
+        if (!$user instanceof User) {
+            return $user;
+        }
 
-        return $this->reply($result->accounts ?? $result);
+        return $this->reply($user->accounts);
     }
 
 
@@ -96,7 +100,11 @@ class AccountsController extends APIController
             return $invalidAccount;
         }
 
-        $user = $this->verifyProjectUserConnection();
+        $user = $this->verifyProjectUserConnection($this->requestUserId());
+        if (!$user instanceof User) {
+            return $user;
+        }
+
         $account = $user->accounts()->updateOrCreate([
             'project_id' => $request->project_id,
             'provider_id' => $request->provider_id
@@ -141,21 +149,23 @@ class AccountsController extends APIController
             return $invalidAccount;
         }
 
-        $this->verifyProjectUserConnection();
+        $user = $this->verifyProjectUserConnection($this->requestUserId());
+        if (!$user instanceof User) {
+            return $user;
+        }
 
         $provider_id  = checkParam('provider_id');
         $project_id   = checkParam('project_id');
-        $user_id      = checkParam('user_id');
 
 
         $account = Account::where('provider_id', $provider_id)
-            ->where('user_id', $user_id)
+            ->where('user_id', $user->id)
             ->where('project_id', $project_id)->first();
 
         if (!$account) {
             return $this->setStatusCode(404)->replyWithError('Account not found');
         }
-        $account->update($request->all());
+        $account->update($request->only(['provider_user_id']));
 
         return $this->reply($account);
     }
@@ -192,16 +202,15 @@ class AccountsController extends APIController
     {
         $provider_id  = checkParam('provider_id');
         $project_id   = checkParam('project_id');
-        $user_id      = checkParam('user_id');
 
-        $user     = $this->verifyProjectUserConnection();
-        if (!isset($user->accounts)) {
-            return $this->setStatusCode(404)->replyWithError('Account not found');
+        $user     = $this->verifyProjectUserConnection($this->requestUserId());
+        if (!$user instanceof User) {
+            return $user;
         }
-    
+
         $accounts = $user->accounts;
         $account  = $accounts->where('provider_id', $provider_id)
-            ->where('user_id', $user_id)
+            ->where('user_id', $user->id)
             ->where('project_id', $project_id)->first();
         if (!$account) {
             return $this->setStatusCode(404)->replyWithError('Account not found');
@@ -211,10 +220,25 @@ class AccountsController extends APIController
         return $this->reply($user->accounts->all());
     }
 
-    private function verifyProjectUserConnection()
+    /**
+     * The user the call works on: the user of the user token, or the user_id parameter
+     * when the call runs without a token on the grace list.
+     */
+    private function requestUserId()
+    {
+        $token_user = request()->user();
+
+        return $token_user ? $token_user->id : checkParam('user_id');
+    }
+
+    /**
+     * Returns the user when it is a member of the requested project, otherwise the error response.
+     *
+     * @return User|\Illuminate\Http\JsonResponse
+     */
+    private function verifyProjectUserConnection($user_id)
     {
         $project_id = checkParam('project_id');
-        $user_id    = checkParam('user_id');
 
         $project_member = ProjectMember::where('project_id', $project_id)->where('user_id', $user_id)->first();
         if (!$project_member || !isset($project_member->user)) {

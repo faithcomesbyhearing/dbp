@@ -299,7 +299,7 @@ Route::name('v4_internal_user.show')
     ->middleware(['UserDataAccess', 'UserDataAuditLog'])
     ->get('users/{user_id}', 'User\UsersController@show');
 Route::name('v4_internal_user.update')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:profile_update', 'UserDataAuditLog'])
     ->put('users/{user_id}', 'User\UsersController@update');
 Route::name('v4_internal_user.destroy')
     ->middleware(['APIToken:check', 'UserDataAccess', 'UserDataAuditLog'])
@@ -488,16 +488,16 @@ Route::name('v4_internal_plans_localizations.destroy')
 
 // VERSION 4 | Accounts (bible.is private)
 Route::name('v4_internal_user_accounts.index')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner', 'UserDataAuditLog'])
     ->get('accounts', 'User\AccountsController@index');
 Route::name('v4_internal_user_accounts.store')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:account_link', 'UserDataAuditLog'])
     ->post('accounts', 'User\AccountsController@store');
 Route::name('v4_internal_user_accounts.update')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner', 'UserDataAuditLog'])
     ->put('accounts', 'User\AccountsController@update');
 Route::name('v4_internal_user_accounts.destroy')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:account_unlink', 'UserDataAuditLog'])
     ->delete('accounts', 'User\AccountsController@destroy');
 
 // VERSION 4 | Annotations with api_token (bible.is private)

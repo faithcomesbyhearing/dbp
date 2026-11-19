@@ -1,0 +1,338 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
+use Tests\Feature\Concerns\UserOwnershipFixtures;
+use Tests\TestCase;
+
+class UserProfileAccountsOwnershipTest extends TestCase
+{
+    use UserOwnershipFixtures;
+
+    private const FORBIDDEN_MESSAGE = 'This user token does not belong to the requested user.';
+    private const GRACE_FORBIDDEN_MESSAGE = 'Email and password can only be changed with the user\'s own token.';
+
+    private string $userBProviderUserId = 'ownership-test-b-provider-user';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $language_id = (int) DB::connection('dbp')->table('languages')->where('iso', 'eng')->value('id');
+        if ($language_id === 0) {
+            $this->markTestSkipped('Needs the English language row (iso eng) in the dbp database.');
+        }
+
+        $this->createUserOwnershipFixtures();
+
+        // Profile update needs the key owner in the project with a developer role id (2, 3 or 4).
+        $developer_role_id = (int) DB::connection('dbp_users')->table('roles')
+            ->whereIn('id', [2, 3, 4])
+            ->orderBy('id')
+            ->value('id');
+        if ($developer_role_id === 0) {
+            $this->markTestSkipped('Needs a role with id 2, 3 or 4 in the dbp_users database.');
+        }
+        DB::connection('dbp_users')->table('project_members')->insert([
+            'user_id' => $this->developerId,
+            'project_id' => $this->projectId,
+            'role_id' => $developer_role_id,
+            'subscribed' => 0,
+        ]);
+
+        DB::connection('dbp_users')->table('user_accounts')->insert([
+            'user_id' => $this->userBId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'test',
+            'provider_user_id' => $this->userBProviderUserId,
+        ]);
+
+        config([
+            'auth.compat_users.api_keys.user_data_access' => $this->apiKey,
+            'auth.user_token_grace.profile_update' => '',
+            'auth.user_token_grace.account_link' => '',
+            'auth.user_token_grace.account_unlink' => '',
+        ]);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->deleteUserOwnershipFixtures();
+
+        parent::tearDown();
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function profile_and_account_calls_without_a_user_token_are_unauthorized(): void
+    {
+        foreach ($this->profileAndAccountCalls($this->userAId) as $label => [$method, $route, $params, $data]) {
+            $response = $this->callApi($method, $route, $params, $data);
+
+            $this->assertSame(401, $response->getStatusCode(), $label . ' without a user token must return 401.');
+            $response->assertJson(['status_code' => 401]);
+        }
+
+        $this->assertUserName($this->userAId, 'Ownership test a');
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function profile_and_account_calls_with_another_users_token_are_forbidden(): void
+    {
+        foreach ($this->profileAndAccountCalls($this->userBId) as $label => [$method, $route, $params, $data]) {
+            $response = $this->callApi($method, $route, $params, $data, $this->userAToken);
+
+            $this->assertSame(
+                403,
+                $response->getStatusCode(),
+                $label . ' with the token of user A on user B must return 403.'
+            );
+            $response->assertJson([
+                'error' => [
+                    'message' => self::FORBIDDEN_MESSAGE,
+                    'status_code' => 403,
+                ],
+            ]);
+        }
+
+        $this->assertUserName($this->userBId, 'Ownership test b');
+        $this->assertDatabaseHas('user_accounts', [
+            'user_id' => $this->userBId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'test',
+            'provider_user_id' => $this->userBProviderUserId,
+        ], 'dbp_users');
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_user_updates_own_profile_and_links_and_unlinks_an_account_with_own_token(): void
+    {
+        $this->updateProfile($this->userAId, ['name' => 'Renamed user A'], $this->userAToken)
+            ->assertStatus(200);
+        $this->assertUserName($this->userAId, 'Renamed user A');
+
+        $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+
+        $this->callApi(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'provider-user-a'],
+            $this->userAToken
+        )->assertStatus(200);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'provider-user-a'], 'dbp_users');
+
+        $this->callApi(
+            'PUT',
+            'v4_internal_user_accounts.update',
+            [],
+            $account + ['provider_user_id' => 'provider-user-a-2'],
+            $this->userAToken
+        )->assertStatus(200);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'provider-user-a-2'], 'dbp_users');
+
+        $this->callApi(
+            'GET',
+            'v4_internal_user_accounts.index',
+            ['user_id' => $this->userAId, 'project_id' => $this->projectId],
+            [],
+            $this->userAToken
+        )->assertStatus(200)->assertJsonPath('0.provider_user_id', 'provider-user-a-2');
+
+        $this->callApi('DELETE', 'v4_internal_user_accounts.destroy', $account, [], $this->userAToken)
+            ->assertStatus(200);
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_key_on_the_account_link_grace_list_links_without_a_token_for_that_call_only(): void
+    {
+        config(['auth.user_token_grace.account_link' => 'some-other-key, ' . $this->apiKey]);
+        $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + ['provider_user_id' => 'grace-link'])
+            ->assertStatus(200);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
+
+        // The link grace does not cover unlink, profile update, list or update.
+        $this->callApi('DELETE', 'v4_internal_user_accounts.destroy', $account)->assertStatus(401);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
+        $this->updateProfile($this->userAId, ['name' => 'Renamed by grace'])->assertStatus(401);
+        $this->assertUserName($this->userAId, 'Ownership test a');
+        $this->callApi(
+            'GET',
+            'v4_internal_user_accounts.index',
+            ['user_id' => $this->userAId, 'project_id' => $this->projectId]
+        )->assertStatus(401);
+        $this->callApi('PUT', 'v4_internal_user_accounts.update', [], $account + ['provider_user_id' => 'changed'])
+            ->assertStatus(401);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
+
+        config(['auth.user_token_grace.account_unlink' => $this->apiKey]);
+        $this->callApi('DELETE', 'v4_internal_user_accounts.destroy', $account)->assertStatus(200);
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_key_removed_from_the_grace_list_is_unauthorized_again(): void
+    {
+        $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+
+        config(['auth.user_token_grace.account_link' => $this->apiKey]);
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + ['provider_user_id' => 'grace-link'])
+            ->assertStatus(200);
+
+        config([
+            'auth.user_token_grace.account_link' => '',
+            'auth.user_token_grace.account_unlink' => '',
+        ]);
+        $this->callApi('POST', 'v4_internal_user_accounts.store', [], $account + ['provider_user_id' => 'grace-link-2'])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'grace-link'], 'dbp_users');
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_key_on_the_profile_update_grace_list_cannot_change_email_or_password(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $password_before = $this->storedUser($this->userAId)->password;
+
+        $this->updateProfile($this->userAId, ['name' => 'Renamed by grace'])->assertStatus(200);
+        $this->assertUserName($this->userAId, 'Renamed by grace');
+
+        $this->updateProfile($this->userAId, ['name' => 'With password', 'password' => 'a-new-password-1'])
+            ->assertStatus(403)
+            ->assertJsonPath('error.message', self::GRACE_FORBIDDEN_MESSAGE);
+        $this->updateProfile(
+            $this->userAId,
+            ['name' => 'With email', 'email' => 'ownership-test-new-' . $this->userAId . '@example.test']
+        )
+            ->assertStatus(403)
+            ->assertJsonPath('error.message', self::GRACE_FORBIDDEN_MESSAGE);
+
+        $stored = $this->storedUser($this->userAId);
+        $this->assertSame('Renamed by grace', $stored->name);
+        $this->assertSame($this->userAEmail, $stored->email);
+        $this->assertSame($password_before, $stored->password);
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_user_changes_own_email_with_own_token_while_the_key_is_on_the_grace_list(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $new_email = 'ownership-test-own-' . $this->userAId . '@example.test';
+
+        $this->updateProfile($this->userAId, ['email' => $new_email], $this->userAToken)->assertStatus(200);
+
+        $this->assertSame($new_email, $this->storedUser($this->userAId)->email);
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_key_not_on_any_grace_list_cannot_update_a_profile_without_a_token(): void
+    {
+        config([
+            'auth.user_token_grace.profile_update' => 'bible-is-mobile-key',
+            'auth.user_token_grace.account_link' => 'bible-is-mobile-key',
+            'auth.user_token_grace.account_unlink' => 'bible-is-mobile-key',
+        ]);
+
+        $this->updateProfile($this->userAId, ['name' => 'Renamed by web key'])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+        $this->assertUserName($this->userAId, 'Ownership test a');
+    }
+
+    /**
+     * The profile and account calls on a user, keyed by a label for the failure message.
+     *
+     * @return array<string, array{0: string, 1: string, 2: array, 3: array}>
+     */
+    private function profileAndAccountCalls(int $user_id): array
+    {
+        $account = ['user_id' => $user_id, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+
+        return [
+            'profile update' => [
+                'PUT',
+                'v4_internal_user.update',
+                ['user_id' => $user_id],
+                ['name' => 'Changed name', 'project_id' => $this->projectId],
+            ],
+            'accounts index' => [
+                'GET',
+                'v4_internal_user_accounts.index',
+                ['user_id' => $user_id, 'project_id' => $this->projectId],
+                [],
+            ],
+            'account link' => [
+                'POST',
+                'v4_internal_user_accounts.store',
+                [],
+                $account + ['provider_user_id' => 'linked-by-another'],
+            ],
+            'account update' => [
+                'PUT',
+                'v4_internal_user_accounts.update',
+                [],
+                $account + ['provider_user_id' => 'changed-by-another'],
+            ],
+            'account unlink' => [
+                'DELETE',
+                'v4_internal_user_accounts.destroy',
+                $account,
+                [],
+            ],
+        ];
+    }
+
+    /**
+     * PUT users/{user_id} with the fields a client sends: the stored email unless the data changes it.
+     */
+    private function updateProfile(int $user_id, array $data, ?string $user_token = null): TestResponse
+    {
+        $data += [
+            'email' => $this->storedUser($user_id)->email,
+            'project_id' => $this->projectId,
+        ];
+
+        return $this->callApi('PUT', 'v4_internal_user.update', ['user_id' => $user_id], $data, $user_token);
+    }
+
+    private function storedUser(int $user_id): object
+    {
+        return DB::connection('dbp_users')->table('users')->where('id', $user_id)->first();
+    }
+
+    private function assertUserName(int $user_id, string $name): void
+    {
+        $this->assertSame($name, $this->storedUser($user_id)->name);
+    }
+}
