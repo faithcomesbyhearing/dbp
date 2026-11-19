@@ -79,6 +79,7 @@ class Kernel extends HttpKernel
         'AccessControl'           => \App\Http\Middleware\AccessControl::class,
         'UserDataAccess'          => \App\Http\Middleware\UserDataAccess::class,
         'UserDataAuditLog'        => \App\Http\Middleware\UserDataAuditLog::class,
+        'UserTokenOwner'          => \App\Http\Middleware\UserTokenOwner::class,
         'localize'                => \Mcamara\LaravelLocalization\Middleware\LaravelLocalizationRoutes::class,
         'localizationRedirect'    => \Mcamara\LaravelLocalization\Middleware\LaravelLocalizationRedirectFilter::class,
         'localeSessionRedirect'   => \Mcamara\LaravelLocalization\Middleware\LocaleSessionRedirect::class,

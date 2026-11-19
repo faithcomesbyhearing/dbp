@@ -384,7 +384,7 @@ class HighlightsController extends APIController
             return $this->setStatusCode(401)->replyWithError(trans('api.projects_users_not_connected'));
         }
 
-        $highlight  = Highlight::where('id', $id)->first();
+        $highlight  = Highlight::where('id', $id)->where('user_id', $user_id)->first();
         if (!$highlight) {
             return $this->setStatusCode(404)->replyWithError(trans('api.users_errors_404_highlights'));
         }
