@@ -141,10 +141,11 @@ class UsersControllerV2 extends APIController
                 return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
             }
 
-            // Failed sign-ins are counted per account, whatever the IP; checked before the password.
+            // Sign-in attempts are counted per account, whatever the IP, before the password check.
             $signin_limiter = app(SignInLimiter::class);
-            if ($email && $signin_limiter->tooManyAttempts($email)) {
-                $retry_after = $signin_limiter->availableIn($email);
+            $signin_key = $email ? $signin_limiter->key($email) : null;
+            if ($signin_key && !$signin_limiter->attempt($signin_key)) {
+                $retry_after = $signin_limiter->availableIn($signin_key);
                 return $this->replyWithTooManyAttempts(
                     trans('auth.throttle', ['seconds' => $retry_after]),
                     $retry_after
@@ -169,12 +170,8 @@ class UsersControllerV2 extends APIController
                 }
             }
 
-            if ($email) {
-                if ($user) {
-                    $signin_limiter->clear($email);
-                } else {
-                    $signin_limiter->hit($email);
-                }
+            if ($signin_key && $user) {
+                $signin_limiter->clear($signin_key);
             }
 
             if (!$user && $provider) {
