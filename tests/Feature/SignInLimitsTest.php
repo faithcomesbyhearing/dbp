@@ -205,6 +205,93 @@ class SignInLimitsTest extends TestCase
     }
 
     /** @test */
+    public function wrong_old_passwords_on_password_reset_count_and_a_locked_account_gets_429()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        $password_before = $this->passwordHash($this->userAId);
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $response = $this->resetPasswordWithOldPassword($this->userAEmail, 'wrong-old-password', 'taken-over-password');
+            $this->assertSame(401, $response->getStatusCode(), 'Wrong old password ' . $attempt . ' is refused as before.');
+        }
+
+        // The account is locked: the right old password gets 429 and the password stays.
+        $response = $this->resetPasswordWithOldPassword($this->userAEmail, self::USER_A_PASSWORD, 'taken-over-password');
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertNotEmpty($response->headers->get('Retry-After'));
+        $this->assertSame($password_before, $this->passwordHash($this->userAId));
+
+        // The sign-in shares the same count.
+        $this->assertSame(429, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.80.0.1')->getStatusCode());
+    }
+
+    /** @test */
+    public function an_account_locked_on_sign_in_gets_429_on_password_reset_with_old_password()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        $password_before = $this->passwordHash($this->userAId);
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $this->assertSame(401, $this->signIn($this->userAEmail, 'wrong-password', '10.80.1.1')->getStatusCode());
+        }
+
+        $response = $this->resetPasswordWithOldPassword($this->userAEmail, self::USER_A_PASSWORD, 'taken-over-password');
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertSame($password_before, $this->passwordHash($this->userAId));
+    }
+
+    /** @test */
+    public function the_right_old_password_still_changes_the_password_and_clears_the_count()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+
+        $this->resetPasswordWithOldPassword($this->userAEmail, 'wrong-old-password', 'new-password-a')->assertStatus(401);
+        $response = $this->resetPasswordWithOldPassword($this->userAEmail, self::USER_A_PASSWORD, 'new-password-a');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue(\Hash::check('new-password-a', $this->passwordHash($this->userAId)));
+        $this->assertSame(0, RateLimiter::attempts($this->signInKey($this->userAEmail)));
+    }
+
+    /** @test */
+    public function the_admin_sign_in_shares_the_per_account_limit()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $response = $this->adminSignIn($this->userAEmail, 'wrong-password', '10.90.0.' . $attempt);
+            $this->assertSame(302, $response->getStatusCode(), 'Failed admin sign-in ' . $attempt . ' goes back to the form.');
+            $this->assertFalse(Auth::guard('web')->check());
+        }
+
+        $response = $this->adminSignIn($this->userAEmail, self::USER_A_PASSWORD, '10.90.1.1');
+        $this->assertSame(429, $response->getStatusCode());
+        $this->assertNotEmpty($response->headers->get('Retry-After'));
+        $this->assertFalse(Auth::guard('web')->check());
+
+        // And the API sign-in is locked by the admin failures too.
+        $this->assertSame(429, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.90.1.2')->getStatusCode());
+    }
+
+    /** @test */
+    public function an_email_that_is_not_a_string_is_refused_without_a_server_error()
+    {
+        $response = $this->send('POST', 'v4_internal_user.login', ['v' => 4], [
+            'email' => [$this->userAEmail],
+            'password' => self::USER_A_PASSWORD,
+        ], '10.95.0.1');
+        $this->assertSame(401, $response->getStatusCode());
+
+        $this->limiterKeys[] = 'password-reset-ip:10.95.0.2';
+        $response = $this->send('POST', 'v4_internal_user.password_email', ['v' => 4], [
+            'email' => [$this->userAEmail],
+            'project_id' => $this->projectId,
+        ], '10.95.0.2');
+        $this->assertSame(422, $response->getStatusCode());
+        Mail::assertNothingSent();
+    }
+
+    /** @test */
     public function an_expired_reset_token_is_refused_and_the_password_stays()
     {
         $token = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES + 1));
@@ -291,6 +378,28 @@ class SignInLimitsTest extends TestCase
             'new_password' => $new_password,
             'new_password_confirmation' => $new_password,
         ], '10.70.0.1');
+    }
+
+    private function resetPasswordWithOldPassword(string $email, string $old_password, string $new_password): TestResponse
+    {
+        return $this->send('POST', 'v4_internal_user.password_reset', ['v' => 4], [
+            'email' => $email,
+            'project_id' => $this->projectId,
+            'old_password' => $old_password,
+            'new_password' => $new_password,
+            'new_password_confirmation' => $new_password,
+        ], '10.70.1.1');
+    }
+
+    private function adminSignIn(string $email, string $password, string $remote_addr): TestResponse
+    {
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+        Auth::forgetGuards();
+
+        return $this->withServerVariables(['REMOTE_ADDR' => $remote_addr])
+            ->post(route('api_key.login'), ['email' => $email, 'password' => $password]);
     }
 
     /**

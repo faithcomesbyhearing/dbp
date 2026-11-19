@@ -677,6 +677,14 @@ class PlaylistsController extends APIController
 
         $follow = checkBoolean('follow');
 
+        // A draft is not followed and its items are not shown to anyone but its owner.
+        // A follower can still stop following a playlist that went back to draft.
+        if (!$playlist->isVisibleTo((int) $user->id)) {
+            if (!$follow) {
+                PlaylistFollower::where('playlist_id', $playlist->id)->where('user_id', $user->id)->delete();
+            }
+            return $this->notPublishedPlaylistError();
+        }
 
         if ($follow) {
             $follower = PlaylistFollower::firstOrNew([
