@@ -501,7 +501,7 @@ Route::name('v4_internal_user_accounts.destroy')
     ->delete('accounts', 'User\AccountsController@destroy');
 
 // VERSION 4 | Annotations with api_token (bible.is private)
-Route::middleware('APIToken')->group(function () {
+Route::middleware(['APIToken', 'UserTokenOwner'])->group(function () {
     Route::name('v4_internal_notes.index')->get(
         'users/{user_id}/notes',
         'User\NotesController@index'
