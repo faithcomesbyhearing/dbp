@@ -215,8 +215,9 @@ class PasswordsController extends APIController
         // A check of the old password counts as a sign-in attempt for the per-account limit.
         if ($request->old_password) {
             $signin_limiter = app(SignInLimiter::class);
-            if ($signin_limiter->tooManyAttempts((string) $user->email)) {
-                $retry_after = $signin_limiter->availableIn((string) $user->email);
+            $signin_key = $signin_limiter->key((string) $user->email);
+            if (!$signin_limiter->attempt($signin_key)) {
+                $retry_after = $signin_limiter->availableIn($signin_key);
                 return $this->replyWithTooManyAttempts(
                     trans('auth.throttle', ['seconds' => $retry_after]),
                     $retry_after
@@ -226,10 +227,9 @@ class PasswordsController extends APIController
             $password_match = is_string($request->old_password)
                 && \Hash::check($request->old_password, $user->password);
             if (!$password_match) {
-                $signin_limiter->hit((string) $user->email);
                 return $this->setStatusCode(HttpResponse::HTTP_UNAUTHORIZED)->replyWithError(trans('auth.failed'));
             }
-            $signin_limiter->clear((string) $user->email);
+            $signin_limiter->clear($signin_key);
         }
 
         $new_password = $request->new_password;
@@ -271,7 +271,7 @@ class PasswordsController extends APIController
     }
 
     /**
-     * Counts reset-email requests per email and per IP, before the user lookup and before any mail.
+     * Counts reset-email requests per account (or per email when no user has it) and per IP, before any mail.
      * Returns the 429 reply when either limit is reached, otherwise null.
      *
      * @param Request $request
@@ -291,7 +291,9 @@ class PasswordsController extends APIController
                 ->replyWithError(trans('validation.email', ['attribute' => 'email']));
         }
 
-        $email_key = 'password-reset:' . sha1(strtolower(trim((string) $email)));
+        // Keyed on the account the email reaches, so spellings the email lookup treats as equal
+        // (letter case, accents, ignorable characters) share one count.
+        $email_key = 'password-reset:' . sha1(app(SignInLimiter::class)->accountIdentity((string) $email));
         $ip_key = 'password-reset-ip:' . $request->ip();
 
         $limits = [$email_key => $max_per_email, $ip_key => $max_per_ip];

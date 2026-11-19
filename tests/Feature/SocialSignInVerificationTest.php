@@ -78,7 +78,7 @@ class SocialSignInVerificationTest extends TestCase
                 ->pluck('id')
                 ->map(fn ($id) => (int) $id)
                 ->all();
-            $this->createdUserIds = array_merge($this->createdUserIds, $created_ids);
+            $this->createdUserIds = array_values(array_unique(array_merge($this->createdUserIds, $created_ids)));
         }
         $this->deleteUserOwnershipFixtures();
 
@@ -239,7 +239,10 @@ class SocialSignInVerificationTest extends TestCase
         $new_sub = 'apple-new-' . Str::lower(Str::random(16));
         $email = $this->newEmail();
 
-        $response = $this->socialSignIn('apple', $new_sub, $this->appleToken($new_sub), ['email' => $email]);
+        $response = $this->socialSignIn('apple', $new_sub, $this->appleToken($new_sub, [
+            'email' => $email,
+            'email_verified' => true,
+        ]), ['email' => $email]);
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame($email, $response->json('email'));
@@ -249,6 +252,52 @@ class SocialSignInVerificationTest extends TestCase
                 ->where('provider_user_id', $new_sub)
                 ->where('project_id', $this->projectId)
                 ->exists()
+        );
+    }
+
+    /** @test */
+    public function a_new_account_does_not_keep_a_request_email_the_provider_did_not_confirm()
+    {
+        $this->fakeProviders();
+        $victim_email = $this->newEmail();
+        $attacker_sub = 'google-attacker-' . Str::lower(Str::random(16));
+
+        // The attacker's own valid token, with no confirmed email, names an email nobody has yet.
+        $response = $this->socialSignIn('google', $attacker_sub, $this->googleToken($attacker_sub), [
+            'email' => $victim_email,
+        ]);
+        $this->assertSame(200, $response->getStatusCode(), 'The sign-in itself still works.');
+        $attacker_user_id = (int) $response->json('id');
+        $this->assertNull($response->json('email'));
+        $this->assertNull(DB::connection('dbp_users')->table('users')->where('id', $attacker_user_id)->value('email'));
+        $this->assertFalse(DB::connection('dbp_users')->table('users')->where('email', $victim_email)->exists());
+
+        // Unconfirmed: the same goes for an email claim the provider marks as not verified.
+        $apple_sub = 'apple-attacker-' . Str::lower(Str::random(16));
+        $response = $this->socialSignIn('apple', $apple_sub, $this->appleToken($apple_sub, [
+            'email' => $victim_email,
+            'email_verified' => false,
+        ]), ['email' => $victim_email]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNull($response->json('email'));
+
+        // The real owner later signs in with a token that confirms the email: a new account of
+        // their own, not the one linked to the attacker's provider account.
+        $victim_sub = 'google-victim-' . Str::lower(Str::random(16));
+        $response = $this->socialSignIn('google', $victim_sub, $this->googleToken($victim_sub, [
+            'email' => $victim_email,
+            'email_verified' => true,
+        ]));
+        $this->assertSame(200, $response->getStatusCode());
+        $victim_user_id = (int) $response->json('id');
+        $this->assertNotSame($attacker_user_id, $victim_user_id);
+        $this->assertSame($victim_email, $response->json('email'));
+        $this->assertFalse(
+            DB::connection('dbp_users')->table('user_accounts')
+                ->where('user_id', $victim_user_id)
+                ->where('provider_user_id', $attacker_sub)
+                ->exists(),
+            'The provider account of the attacker is not linked to the owner of the email.'
         );
     }
 
@@ -449,7 +498,17 @@ class SocialSignInVerificationTest extends TestCase
         }
         Auth::forgetGuards();
 
-        return $this->json('POST', route('v4_internal_user.login', ['v' => 4, 'key' => $this->apiKey]), $data);
+        $response = $this->json('POST', route('v4_internal_user.login', ['v' => 4, 'key' => $this->apiKey]), $data);
+
+        // A user the API created without an email cannot be found by email in tearDown.
+        $user_id = (int) $response->json('id');
+        if ($response->getStatusCode() === 200 && $user_id > 0
+            && !in_array($user_id, [$this->userAId, $this->userBId, $this->developerId], true)
+        ) {
+            $this->createdUserIds[] = $user_id;
+        }
+
+        return $response;
     }
 
     /**

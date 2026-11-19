@@ -299,10 +299,11 @@ class UsersController extends APIController
                 return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
             }
 
-            // Failed sign-ins are counted per account, whatever the IP; checked before the password.
+            // Sign-in attempts are counted per account, whatever the IP, before the password check.
             $signin_limiter = app(SignInLimiter::class);
-            if ($signin_limiter->tooManyAttempts($email)) {
-                $retry_after = $signin_limiter->availableIn($email);
+            $signin_key = $signin_limiter->key($email);
+            if (!$signin_limiter->attempt($signin_key)) {
+                $retry_after = $signin_limiter->availableIn($signin_key);
                 return $this->replyWithTooManyAttempts(
                     trans('auth.throttle', ['seconds' => $retry_after]),
                     $retry_after
@@ -312,9 +313,7 @@ class UsersController extends APIController
             $password = checkParam('password');
             $user = is_array($password) ? false : $this->loginWithEmail($email, $password);
             if ($user) {
-                $signin_limiter->clear($email);
-            } else {
-                $signin_limiter->hit($email);
+                $signin_limiter->clear($signin_key);
             }
         }
 
@@ -537,11 +536,15 @@ class UsersController extends APIController
                             ', provider_user_id: ' . $provider_user_id .
                             ', autocreate: true';
             Log::error($no_match_log);
+            // When the provider confirmed the token, only an email the provider confirmed is stored.
+            // A request email it did not confirm could belong to someone else, who would later
+            // sign in to this user (linked to the caller's provider account) through that email.
+            // Without a confirmed email the user is created without one.
             $user = User::create([
                 'name' => $request->name,
                 'first_name' => $request->first_name,
                 'last_name' => $request->last_name,
-                'email' => $provider_confirmed && $verified_email ? $verified_email : $request->email,
+                'email' => $provider_confirmed ? $verified_email : $request->email,
                 'activated' => 0,
                 'password' => \Hash::make(Str::random(10))
             ]);
@@ -1150,8 +1153,9 @@ class UsersController extends APIController
 
         // The same per-account limit as the API sign-in, so a locked account stays locked here.
         $signin_limiter = app(SignInLimiter::class);
-        if ($signin_limiter->tooManyAttempts($email)) {
-            $retry_after = $signin_limiter->availableIn($email);
+        $signin_key = $signin_limiter->key($email);
+        if (!$signin_limiter->attempt($signin_key)) {
+            $retry_after = $signin_limiter->availableIn($signin_key);
             return $this->replyWithTooManyAttempts(
                 trans('auth.throttle', ['seconds' => $retry_after]),
                 $retry_after
@@ -1160,9 +1164,7 @@ class UsersController extends APIController
 
         $user = $this->loginWithEmail($email, $password);
         if ($user) {
-            $signin_limiter->clear($email);
-        } else {
-            $signin_limiter->hit($email);
+            $signin_limiter->clear($signin_key);
         }
 
         if (!$user) {
