@@ -183,7 +183,11 @@ trait UserOwnershipFixtures
             return $role_id;
         }
 
-        $role_id = (int) DB::connection('dbp_users')->table('roles')->insertGetId([
+        // roles.id is a tinyint: an explicit id leaves the auto-increment counter alone, so repeated runs
+        // that create and delete these roles do not use up the 255 ids.
+        $role_id = (int) DB::connection('dbp_users')->table('roles')->max('id') + 1;
+        DB::connection('dbp_users')->table('roles')->insert([
+            'id' => $role_id,
             'name' => ucfirst($slug),
             'slug' => $slug,
             'description' => 'Created by the user ownership feature tests.',

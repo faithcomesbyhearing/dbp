@@ -377,13 +377,16 @@ Route::name('v4_internal_playlists.translate')
     ->middleware(['APIToken:check', 'AccessControl'])
     ->get('playlists/{playlist_id}/translate', 'Playlist\PlaylistsController@translate');
 Route::name('v4_internal_playlists.hls')
+    ->middleware('APIToken')
     ->get('playlists/{playlist_id}/hls', 'Playlist\PlaylistsController@hls');
 Route::name('v4_internal_playlists_item.hls')
+    ->middleware('APIToken')
     ->get(
         'playlists/{fileset_id}-{book_id}-{chapter}-{verse_start}-{verse_end}/item-hls',
         'Playlist\PlaylistsController@itemHls'
     );
 Route::name('v4_internal_playlists_item.hls')
+    ->middleware('APIToken')
     ->get('playlists/{playlist_item_id}/item-hls', 'Playlist\PlaylistsController@itemHls');
 Route::name('v4_internal_playlists.draft')
     ->middleware('APIToken:check')
