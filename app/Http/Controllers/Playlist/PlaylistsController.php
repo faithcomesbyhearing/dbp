@@ -410,6 +410,10 @@ class PlaylistsController extends APIController
             return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Playlist Not Found');
         }
 
+        if (!$playlist->isVisibleTo(!empty($user) ? (int) $user->id : null)) {
+            return $this->notPublishedPlaylistError();
+        }
+
         if (isset($playlist->items)) {
             foreach ($playlist->items as $item) {
                 $item->verse_text = $item->getVerseText();
@@ -466,7 +470,11 @@ class PlaylistsController extends APIController
         if (!$playlist || (isset($playlist->original) && $playlist->original['error'])) {
             return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Playlist Not Found');
         }
-        
+
+        if (!$playlist->isVisibleTo((int) $user_id)) {
+            return $this->notPublishedPlaylistError();
+        }
+
         if ($show_text && isset($playlist->items)) {
             $playlist_text_filesets = $this->getPlaylistTextFilesets((int) $playlist_id);
 
@@ -558,7 +566,10 @@ class PlaylistsController extends APIController
             $items_ids = [];
             if (!$delete_items) {
                 $items_ids = explode(',', $items);
-                PlaylistItems::setNewOrder($items_ids);
+                // Only this playlist's items are reordered, in the order sent; ids of other playlists' items are ignored.
+                $own_items_ids = PlaylistItems::where('playlist_id', $playlist->id)->whereIn('id', $items_ids)
+                    ->pluck('id')->all();
+                PlaylistItems::setNewOrder(array_values(array_intersect(array_map('trim', $items_ids), $own_items_ids)));
             }
             $deleted_items = PlaylistItems::whereNotIn('id', $items_ids)->where('playlist_id', $playlist->id);
             $deleted_items->delete();
@@ -954,6 +965,10 @@ class PlaylistsController extends APIController
             return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Playlist Not Found');
         }
 
+        if (!$playlist->isVisibleTo(!empty($user) ? (int) $user->id : null)) {
+            return $this->notPublishedPlaylistError();
+        }
+
         $playlist = $this->playlist_service->translate($playlist_id, $bible, $user->id);
 
         if ($show_details && isset($playlist->items)) {
@@ -1064,6 +1079,18 @@ class PlaylistsController extends APIController
             return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Playlist Item Not Found');
         }
 
+        // An item of a user's playlist (not the fileset-location form, which is public Bible content) is served
+        // only when its playlist is visible to the caller.
+        if (!$book_id) {
+            $playlist = Playlist::findOne((int) $playlist_item->playlist_id);
+            if (!$playlist) {
+                return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Playlist Item Not Found');
+            }
+            if (!$playlist->isVisibleTo($this->tokenUserId())) {
+                return $this->notPublishedPlaylistError();
+            }
+        }
+
         try {
             $hls_playlist = $this->getHlsPlaylist([$playlist_item], $download);
         } catch (\Exception $e) {
@@ -1133,6 +1160,10 @@ class PlaylistsController extends APIController
         }])->find($playlist_id);
         if (!$playlist) {
             return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Playlist Not Found');
+        }
+
+        if (!$playlist->isVisibleTo($this->tokenUserId())) {
+            return $this->notPublishedPlaylistError();
         }
 
         try {
@@ -1435,6 +1466,23 @@ class PlaylistsController extends APIController
      *   @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_playlist_detail"))
      * )
      */
+
+    /**
+     * The id of the user whose token came with the request (APIToken middleware without check), or null.
+     */
+    private function tokenUserId() : ?int
+    {
+        $user = request()->user();
+
+        return !empty($user) ? (int) $user->id : null;
+    }
+
+    private function notPublishedPlaylistError()
+    {
+        return $this
+            ->setStatusCode(SymfonyResponse::HTTP_FORBIDDEN)
+            ->replyWithError('This playlist is not published.');
+    }
 
     public function getPlaylist($user, $playlist_id)
     {
