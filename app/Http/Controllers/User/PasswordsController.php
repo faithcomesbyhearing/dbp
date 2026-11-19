@@ -12,7 +12,9 @@ use App\Models\User\User;
 use App\Models\User\PasswordReset;
 use App\Mail\EmailPasswordReset;
 use App\Models\User\Role;
+use App\Services\Auth\SignInLimiter;
 use App\Traits\CheckProjectMembership;
+use Illuminate\Support\Facades\RateLimiter;
 use Validator;
 use Illuminate\Validation\Rule;
 use Carbon\Carbon;
@@ -25,16 +27,8 @@ class PasswordsController extends APIController
     public function showResetForm(Request $request, $token = null)
     {
         $reset_request = PasswordReset::where('token', $token)->first();
-        if (!$reset_request) {
-            $browserLang = $request->getPreferredLanguage() ?? 'en';
-            $language = $this->normalizeLocale($browserLang);
-            app()->setLocale($language);
-            return view('layouts.errors.broken')->with([
-                'message'      => trans('auth.no_matching_token'),
-                'hint'         => trans('auth.invalid_token_hint'),
-                'action_url'   => route('password.request'),
-                'action_label' => trans('auth.sendResetLink'),
-            ]);
+        if (!$reset_request || $reset_request->isExpired()) {
+            return $this->noMatchingTokenPage($request);
         }
         $language = $reset_request->language ?? 'eng';
         app()->setLocale($language);
@@ -85,6 +79,11 @@ class PasswordsController extends APIController
      */
     public function triggerPasswordResetEmail(Request $request)
     {
+        $limited = $this->limitPasswordResetRequests($request);
+        if ($limited) {
+            return $limited;
+        }
+
         $user = User::where('email', $request->email)->first();
         if (!$user) {
             return $this->setStatusCode(HttpResponse::HTTP_NOT_FOUND)->replyWithError(trans('api.users_errors_404'));
@@ -195,6 +194,18 @@ class PasswordsController extends APIController
             return view('auth.passwords.reset', compact('token', 'errors'));
         }
 
+        // An expired reset token is removed and refused; the password stays as it was.
+        if ($request->token_id) {
+            $reset = PasswordReset::where('email', $request->email)->where('token', $request->token_id)->first();
+            if ($reset && $reset->isExpired()) {
+                $reset->delete();
+                if (!$this->api) {
+                    return $this->noMatchingTokenPage($request);
+                }
+                return $this->setStatusCode(HttpResponse::HTTP_UNAUTHORIZED)->replyWithError(trans('auth.no_matching_token'));
+            }
+        }
+
         $user = $is_logged ? $user : User::where('email', $request->email)->first();
 
         if (!$user) {
@@ -226,6 +237,71 @@ class PasswordsController extends APIController
             return $this->setStatusCode(HttpResponse::HTTP_OK)->reply($user);
         }
         return view('auth.passwords.reset-successful', compact('reset_path'));
+    }
+
+    /**
+     * The page for an unknown, used or expired reset link.
+     */
+    private function noMatchingTokenPage(Request $request)
+    {
+        $browserLang = $request->getPreferredLanguage() ?? 'en';
+        $language = $this->normalizeLocale($browserLang);
+        app()->setLocale($language);
+        return view('layouts.errors.broken')->with([
+            'message'      => trans('auth.no_matching_token'),
+            'hint'         => trans('auth.invalid_token_hint'),
+            'action_url'   => route('password.request'),
+            'action_label' => trans('auth.sendResetLink'),
+        ]);
+    }
+
+    /**
+     * Counts reset-email requests per email and per IP, before the user lookup and before any mail.
+     * Returns the 429 reply when either limit is reached, otherwise null.
+     *
+     * @param Request $request
+     *
+     * @return mixed|null
+     */
+    private function limitPasswordResetRequests(Request $request)
+    {
+        $max_per_email = SignInLimiter::positiveConfig('auth.password_reset_limit.max_requests_per_email', 3);
+        $max_per_ip = SignInLimiter::positiveConfig('auth.password_reset_limit.max_requests_per_ip', 20);
+        $decay_seconds = SignInLimiter::positiveConfig('auth.password_reset_limit.decay_minutes', 60) * 60;
+
+        $email_key = 'password-reset:' . sha1(strtolower(trim((string) $request->input('email'))));
+        $ip_key = 'password-reset-ip:' . $request->ip();
+
+        $limits = [$email_key => $max_per_email, $ip_key => $max_per_ip];
+        foreach ($limits as $key => $max_requests) {
+            if (RateLimiter::tooManyAttempts($key, $max_requests)) {
+                return $this->replyWithPasswordResetThrottle(max(1, RateLimiter::availableIn($key)));
+            }
+        }
+        foreach (array_keys($limits) as $key) {
+            RateLimiter::hit($key, $decay_seconds);
+        }
+
+        return null;
+    }
+
+    private function replyWithPasswordResetThrottle(int $retry_after)
+    {
+        if ($this->api) {
+            return $this->replyWithTooManyAttempts(
+                trans('auth.password_reset_throttle', ['seconds' => $retry_after]),
+                $retry_after
+            );
+        }
+
+        // Web: the request form again, with the throttle message under the email field.
+        $browserLang = request()->getPreferredLanguage() ?? 'en';
+        app()->setLocale($this->normalizeLocale($browserLang));
+        $project = Project::where('name', 'Digital Bible Platform')->first();
+        $form = view('auth.passwords.email', compact('project'))
+            ->withErrors(['email' => trans('auth.password_reset_throttle', ['seconds' => $retry_after])]);
+
+        return response($form, HttpResponse::HTTP_TOO_MANY_REQUESTS)->header('Retry-After', $retry_after);
     }
 
     private function normalizeLocale(string $iso): string

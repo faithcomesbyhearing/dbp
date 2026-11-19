@@ -123,8 +123,35 @@ return [
         'users' => [
             'provider' => 'users',
             'table'    => 'password_resets',
-            'expire'   => 60,
+            'expire'   => (int) env('PASSWORD_RESET_EXPIRE_MINUTES', 60),
         ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Sign-in and password-reset limits
+    |--------------------------------------------------------------------------
+    |
+    | signin_limit: after max_failed_attempts failed email sign-ins for one
+    | account, further attempts for that account get 429 for lockout_minutes,
+    | whatever the IP. A successful sign-in clears the count.
+    |
+    | password_reset_limit: reset emails a single email address and a single
+    | IP may request within decay_minutes; more requests get 429.
+    |
+    | Values below 1 fall back to the defaults shown here.
+    |
+    */
+
+    'signin_limit' => [
+        'max_failed_attempts' => (int) env('SIGNIN_MAX_FAILED_ATTEMPTS', 10),
+        'lockout_minutes'     => (int) env('SIGNIN_LOCKOUT_MINUTES', 15),
+    ],
+
+    'password_reset_limit' => [
+        'max_requests_per_email' => (int) env('PASSWORD_RESET_MAX_REQUESTS_PER_EMAIL', 3),
+        'max_requests_per_ip'    => (int) env('PASSWORD_RESET_MAX_REQUESTS_PER_IP', 20),
+        'decay_minutes'          => (int) env('PASSWORD_RESET_DECAY_MINUTES', 60),
     ],
 
 ];
