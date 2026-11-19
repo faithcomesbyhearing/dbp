@@ -156,6 +156,96 @@ class SignInLimitsTest extends TestCase
     }
 
     /** @test */
+    public function a_locked_account_stays_locked_for_email_spellings_the_lookup_treats_as_equal()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        $variants = $this->emailVariants($this->userAEmail);
+
+        // The lookup really reaches user A with each spelling (users.email collation).
+        foreach ($variants as $variant) {
+            $this->assertSame(
+                $this->userAId,
+                (int) DB::connection('dbp_users')->table('users')->where('email', $variant)->value('id'),
+                'The variant ' . json_encode($variant) . ' finds user A.'
+            );
+            $this->limiterKeys[] = 'signin-failed:' . sha1('email:' . strtolower(trim($variant)));
+        }
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $this->assertSame(401, $this->signIn($this->userAEmail, 'wrong-password', '10.35.0.' . $attempt)->getStatusCode());
+        }
+
+        $index = 0;
+        foreach ($variants as $variant) {
+            $index++;
+            $response = $this->signIn($variant, self::USER_A_PASSWORD, '10.35.1.' . $index);
+            $this->assertSame(429, $response->getStatusCode(), 'The variant ' . json_encode($variant) . ' is locked too.');
+        }
+    }
+
+    /** @test */
+    public function failures_with_email_spellings_the_lookup_treats_as_equal_count_for_one_account()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        $variants = array_values($this->emailVariants($this->userAEmail));
+
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $variant = $variants[($attempt - 1) % count($variants)];
+            $this->assertSame(401, $this->signIn($variant, 'wrong-password', '10.36.0.' . $attempt)->getStatusCode());
+        }
+
+        $this->assertSame(429, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.36.1.1')->getStatusCode());
+    }
+
+    /** @test */
+    public function an_attempt_is_counted_before_the_password_check()
+    {
+        $key = $this->signInKey($this->userAEmail);
+        $this->limiterKeys[] = $key;
+
+        // Requests that are still checking their password have already been counted: once they
+        // fill the limit, the next request is refused without a password check, even the right one.
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            RateLimiter::hit($key, 15 * 60);
+        }
+
+        $this->assertSame(429, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.37.0.1')->getStatusCode());
+
+        // The limiter itself: attempts up to the limit pass, the next one is refused.
+        RateLimiter::clear($key);
+        $limiter = app(SignInLimiter::class);
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+            $this->assertTrue($limiter->attempt($key), 'Attempt ' . $attempt . ' is within the limit.');
+        }
+        $this->assertFalse($limiter->attempt($key));
+    }
+
+    /** @test */
+    public function the_per_email_reset_limit_covers_email_spellings_the_lookup_treats_as_equal()
+    {
+        $this->rememberResetKeys($this->userAEmail, '10.21.0.1');
+        $index = 0;
+        foreach ($this->emailVariants($this->userAEmail) as $variant) {
+            $index++;
+            $this->limiterKeys[] = 'password-reset:' . sha1('email:' . strtolower(trim($variant)));
+            $this->limiterKeys[] = 'password-reset-ip:10.21.1.' . $index;
+        }
+
+        foreach ([1, 2] as $attempt) {
+            $this->assertSame(200, $this->requestPasswordReset($this->userAEmail, '10.21.0.1')->getStatusCode());
+        }
+
+        $index = 0;
+        foreach ($this->emailVariants($this->userAEmail) as $variant) {
+            $index++;
+            $response = $this->requestPasswordReset($variant, '10.21.1.' . $index);
+            $this->assertSame(429, $response->getStatusCode(), 'The variant ' . json_encode($variant) . ' is limited too.');
+        }
+
+        Mail::assertSent(EmailPasswordReset::class, 2);
+    }
+
+    /** @test */
     public function a_successful_sign_in_clears_the_failed_count()
     {
         $this->limiterKeys[] = $this->signInKey($this->userAEmail);
@@ -450,7 +540,21 @@ class SignInLimitsTest extends TestCase
 
     private function rememberResetKeys(string $email, string $ip): void
     {
-        $this->limiterKeys[] = 'password-reset:' . sha1(strtolower(trim($email)));
+        $this->limiterKeys[] = 'password-reset:' . sha1(app(SignInLimiter::class)->accountIdentity($email));
         $this->limiterKeys[] = 'password-reset-ip:' . $ip;
+    }
+
+    /**
+     * Spellings of the email that users.email (utf8mb4_unicode_ci) treats as equal to it.
+     *
+     * @return array<string, string>
+     */
+    private function emailVariants(string $email): array
+    {
+        return [
+            'zero width space' => mb_substr($email, 0, 2) . "\u{200B}" . mb_substr($email, 2),
+            'accented letter' => preg_replace('/o/', 'ö', $email, 1),
+            'accented capitals' => strtoupper(mb_substr($email, 0, 1)) . preg_replace('/e/', 'É', mb_substr($email, 1), 1),
+        ];
     }
 }
