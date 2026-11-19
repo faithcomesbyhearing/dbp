@@ -1,0 +1,486 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Services\Auth\SocialTokenVerifier;
+use Firebase\JWT\JWT;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
+use Tests\Feature\Concerns\UserOwnershipFixtures;
+use Tests\TestCase;
+
+/**
+ * @group social_signin
+ */
+class SocialSignInVerificationTest extends TestCase
+{
+    use UserOwnershipFixtures;
+
+    private const GOOGLE_CLIENT_ID = 'social-signin-test.apps.googleusercontent.com';
+    private const APPLE_CLIENT_ID = 'org.example.socialsignin.test';
+    private const FACEBOOK_APP_ID = '987654321012345';
+    private const FACEBOOK_APP_SECRET = 'social-signin-test-secret';
+    private const KEY_ID = 'social-signin-test-kid';
+
+    private string $privateKey;
+    private array $jwks;
+
+    private string $googleSub;
+    private string $appleSub;
+    private string $facebookSub;
+
+    /** @var string[] emails sent to the API, so users it creates for them are removed */
+    private array $requestEmails = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $language_id = (int) DB::connection('dbp')->table('languages')->where('iso', 'eng')->value('id');
+        if ($language_id === 0) {
+            $this->markTestSkipped('Needs the English language row (iso eng) in the dbp database.');
+        }
+
+        $this->createUserOwnershipFixtures();
+
+        config([
+            'social_signin.verify' => true,
+            'social_signin.allow_missing_token' => false,
+            'social_signin.google.client_ids' => 'other-client.apps.googleusercontent.com, ' . self::GOOGLE_CLIENT_ID,
+            'social_signin.apple.client_ids' => self::APPLE_CLIENT_ID,
+            'social_signin.facebook.app_id' => self::FACEBOOK_APP_ID,
+            'social_signin.facebook.app_secret' => self::FACEBOOK_APP_SECRET,
+        ]);
+
+        [$this->privateKey, $this->jwks] = $this->makeKeyPair(self::KEY_ID);
+
+        // User A has a Google, an Apple and a Facebook account linked in the test project.
+        $this->googleSub = 'google-' . Str::lower(Str::random(16));
+        $this->appleSub = 'apple-' . Str::lower(Str::random(16));
+        $this->facebookSub = (string) random_int(100000000000, 999999999999);
+        $this->linkAccount($this->userAId, 'google', $this->googleSub);
+        $this->linkAccount($this->userAId, 'apple', $this->appleSub);
+        $this->linkAccount($this->userAId, 'facebook', $this->facebookSub);
+    }
+
+    protected function tearDown(): void
+    {
+        // Users the API created during the test (autocreate) are deleted with the fixture users.
+        $emails = array_values(array_unique(array_filter($this->requestEmails)));
+        if (!empty($emails)) {
+            $created_ids = DB::connection('dbp_users')->table('users')
+                ->whereIn('email', $emails)
+                ->whereNotIn('id', [$this->userAId, $this->userBId, $this->developerId])
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            $this->createdUserIds = array_merge($this->createdUserIds, $created_ids);
+        }
+        $this->deleteUserOwnershipFixtures();
+
+        parent::tearDown();
+    }
+
+    /** @test */
+    public function a_valid_google_token_signs_in_the_linked_user()
+    {
+        $this->fakeProviders();
+
+        $response = $this->socialSignIn('google', $this->googleSub, $this->googleToken($this->googleSub));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+        $this->assertNotEmpty($response->json('api_token'));
+    }
+
+    /** @test */
+    public function a_valid_apple_token_signs_in_the_linked_user()
+    {
+        $this->fakeProviders();
+
+        $response = $this->socialSignIn('apple', $this->appleSub, $this->appleToken($this->appleSub));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+    }
+
+    /** @test */
+    public function tokens_the_provider_does_not_confirm_are_rejected_and_nothing_is_created()
+    {
+        $this->fakeProviders();
+        [$other_private_key] = $this->makeKeyPair(self::KEY_ID);
+        $new_sub = 'google-new-' . Str::lower(Str::random(16));
+        $email = $this->newEmail();
+
+        $cases = [
+            'bad signature' => [$new_sub, $this->googleToken($new_sub, [], $other_private_key)],
+            'wrong audience' => [$new_sub, $this->googleToken($new_sub, ['aud' => 'someone-else.apps.googleusercontent.com'])],
+            'wrong issuer' => [$new_sub, $this->googleToken($new_sub, ['iss' => 'https://evil.example.test'])],
+            'expired' => [$new_sub, $this->googleToken($new_sub, ['iat' => time() - 7200, 'exp' => time() - 3600])],
+            'no expiry' => [$new_sub, $this->googleToken($new_sub, ['exp' => null])],
+            'subject mismatch' => [$new_sub, $this->googleToken('google-other-' . Str::random(8))],
+            'missing token' => [$new_sub, null],
+            'empty token' => [$new_sub, ''],
+            'not a jwt' => [$new_sub, 'not-a-token'],
+            'HS256 token' => [$new_sub, JWT::encode($this->claims('https://accounts.google.com', self::GOOGLE_CLIENT_ID, $new_sub), 'secret', 'HS256', self::KEY_ID)],
+            'unknown key id' => [$new_sub, $this->googleToken($new_sub, [], null, 'unknown-kid')],
+            'linked sub, bad signature' => [$this->googleSub, $this->googleToken($this->googleSub, [], $other_private_key)],
+            'linked sub, missing token' => [$this->googleSub, null],
+        ];
+
+        $users_before = $this->countRows('users');
+        $accounts_before = $this->countRows('user_accounts');
+
+        foreach ($cases as $case => [$sub, $token]) {
+            $response = $this->socialSignIn('google', $sub, $token, ['email' => $email]);
+            $this->assertSame(401, $response->getStatusCode(), $case . ' is rejected.');
+            $this->assertNull($response->json('api_token'), $case . ' gives no user token.');
+        }
+
+        $this->assertSame($users_before, $this->countRows('users'), 'No user is created.');
+        $this->assertSame($accounts_before, $this->countRows('user_accounts'), 'No account is linked.');
+    }
+
+    /** @test */
+    public function an_apple_token_for_another_app_is_rejected()
+    {
+        $this->fakeProviders();
+
+        $response = $this->socialSignIn(
+            'apple',
+            $this->appleSub,
+            $this->appleToken($this->appleSub, ['aud' => 'org.example.other'])
+        );
+
+        $this->assertSame(401, $response->getStatusCode());
+    }
+
+    /** @test */
+    public function a_google_token_is_not_accepted_as_an_apple_token()
+    {
+        $this->fakeProviders();
+
+        $response = $this->socialSignIn('apple', $this->googleSub, $this->googleToken($this->googleSub));
+
+        $this->assertSame(401, $response->getStatusCode());
+    }
+
+    /** @test */
+    public function an_attackers_valid_token_with_the_victims_email_does_not_sign_in_as_the_victim()
+    {
+        $this->fakeProviders();
+        $attacker_sub = 'google-attacker-' . Str::lower(Str::random(16));
+        $users_before = $this->countRows('users');
+
+        // The provider confirms no email: the victim's email in the request is refused.
+        $response = $this->socialSignIn('google', $attacker_sub, $this->googleToken($attacker_sub), [
+            'email' => $this->userBEmail,
+        ]);
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertNotSame($this->userBId, (int) $response->json('id'));
+
+        // An unverified email claim is not used either.
+        $response = $this->socialSignIn('google', $attacker_sub, $this->googleToken($attacker_sub, [
+            'email' => $this->userBEmail,
+            'email_verified' => false,
+        ]), ['email' => $this->userBEmail]);
+        $this->assertSame(401, $response->getStatusCode());
+
+        // The provider confirms the attacker's own email: the attacker gets their own account.
+        $attacker_email = $this->newEmail();
+        $response = $this->socialSignIn('google', $attacker_sub, $this->googleToken($attacker_sub, [
+            'email' => $attacker_email,
+            'email_verified' => true,
+        ]), ['email' => $this->userBEmail]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNotSame($this->userBId, (int) $response->json('id'));
+        $this->assertSame($attacker_email, $response->json('email'));
+
+        $this->assertFalse(
+            DB::connection('dbp_users')->table('user_accounts')
+                ->where('user_id', $this->userBId)
+                ->where('provider_user_id', $attacker_sub)
+                ->exists(),
+            'The attacker\'s provider account is not linked to the victim.'
+        );
+        $this->assertSame($users_before + 1, $this->countRows('users'));
+    }
+
+    /** @test */
+    public function a_verified_email_still_finds_the_existing_user()
+    {
+        $this->fakeProviders();
+        $new_sub = 'google-b-' . Str::lower(Str::random(16));
+
+        $response = $this->socialSignIn('google', $new_sub, $this->googleToken($new_sub, [
+            'email' => $this->userBEmail,
+            'email_verified' => 'true',
+        ]));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userBId, (int) $response->json('id'));
+        $this->assertTrue(
+            DB::connection('dbp_users')->table('user_accounts')
+                ->where('user_id', $this->userBId)
+                ->where('provider_id', 'google')
+                ->where('provider_user_id', $new_sub)
+                ->exists()
+        );
+    }
+
+    /** @test */
+    public function a_valid_token_for_a_new_account_still_creates_it()
+    {
+        $this->fakeProviders();
+        $new_sub = 'apple-new-' . Str::lower(Str::random(16));
+        $email = $this->newEmail();
+
+        $response = $this->socialSignIn('apple', $new_sub, $this->appleToken($new_sub), ['email' => $email]);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($email, $response->json('email'));
+        $this->assertTrue(
+            DB::connection('dbp_users')->table('user_accounts')
+                ->where('provider_id', 'apple')
+                ->where('provider_user_id', $new_sub)
+                ->where('project_id', $this->projectId)
+                ->exists()
+        );
+    }
+
+    /** @test */
+    public function a_facebook_token_that_debug_token_does_not_confirm_is_rejected()
+    {
+        $this->fakeProviders(['is_valid' => false, 'app_id' => self::FACEBOOK_APP_ID, 'user_id' => $this->facebookSub]);
+        $this->assertSame(401, $this->socialSignIn('facebook', $this->facebookSub, 'fb-access-token')->getStatusCode());
+    }
+
+    /** @test */
+    public function a_facebook_token_for_another_app_is_rejected()
+    {
+        $this->fakeProviders(['is_valid' => true, 'app_id' => '111111111111111', 'user_id' => $this->facebookSub]);
+        $this->assertSame(401, $this->socialSignIn('facebook', $this->facebookSub, 'fb-access-token')->getStatusCode());
+    }
+
+    /** @test */
+    public function a_facebook_token_for_another_user_is_rejected()
+    {
+        $this->fakeProviders(['is_valid' => true, 'app_id' => self::FACEBOOK_APP_ID, 'user_id' => '123']);
+        $this->assertSame(401, $this->socialSignIn('facebook', $this->facebookSub, 'fb-access-token')->getStatusCode());
+    }
+
+    /** @test */
+    public function a_valid_facebook_token_signs_in_the_linked_user()
+    {
+        $this->fakeProviders(['is_valid' => true, 'app_id' => self::FACEBOOK_APP_ID, 'user_id' => $this->facebookSub]);
+
+        $response = $this->socialSignIn('facebook', $this->facebookSub, 'fb-access-token');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+        Http::assertSent(function ($request) {
+            return str_starts_with($request->url(), SocialTokenVerifier::FACEBOOK_GRAPH_URL . '/debug_token')
+                && $request['access_token'] === self::FACEBOOK_APP_ID . '|' . self::FACEBOOK_APP_SECRET;
+        });
+    }
+
+    /** @test */
+    public function a_valid_facebook_limited_login_token_signs_in_the_linked_user()
+    {
+        $this->fakeProviders();
+        $token = $this->signedToken(
+            $this->claims('https://www.facebook.com', self::FACEBOOK_APP_ID, $this->facebookSub),
+            $this->privateKey,
+            self::KEY_ID
+        );
+
+        $response = $this->socialSignIn('facebook', $this->facebookSub, $token);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+    }
+
+    /** @test */
+    public function providers_without_configuration_or_support_are_rejected()
+    {
+        $this->fakeProviders();
+        config(['social_signin.google.client_ids' => '']);
+
+        $this->assertSame(
+            401,
+            $this->socialSignIn('google', $this->googleSub, $this->googleToken($this->googleSub))->getStatusCode()
+        );
+        $this->assertSame(
+            401,
+            $this->socialSignIn('twitter', $this->googleSub, $this->googleToken($this->googleSub))->getStatusCode()
+        );
+    }
+
+    /** @test */
+    public function a_provider_outage_rejects_the_sign_in()
+    {
+        Http::preventStrayRequests();
+        Http::fake([SocialTokenVerifier::GOOGLE_JWKS_URL => Http::response('unavailable', 503)]);
+
+        $response = $this->socialSignIn('google', $this->googleSub, $this->googleToken($this->googleSub));
+
+        $this->assertSame(401, $response->getStatusCode());
+    }
+
+    /** @test */
+    public function with_verification_off_social_sign_in_works_as_before()
+    {
+        Http::preventStrayRequests();
+        Http::fake();
+        config(['social_signin.verify' => false]);
+
+        $response = $this->socialSignIn('google', $this->googleSub, null);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+
+        // The old email fallback is back too (this is what verification closes).
+        $new_sub = 'google-legacy-' . Str::lower(Str::random(16));
+        $response = $this->socialSignIn('google', $new_sub, null, ['email' => $this->userBEmail]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userBId, (int) $response->json('id'));
+
+        Http::assertNothingSent();
+    }
+
+    /** @test */
+    public function allow_missing_token_accepts_a_tokenless_sign_in_but_still_rejects_a_bad_token()
+    {
+        $this->fakeProviders();
+        config(['social_signin.allow_missing_token' => true]);
+        [$other_private_key] = $this->makeKeyPair(self::KEY_ID);
+
+        $response = $this->socialSignIn('google', $this->googleSub, null);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+
+        $response = $this->socialSignIn('google', $this->googleSub, $this->googleToken($this->googleSub, [], $other_private_key));
+        $this->assertSame(401, $response->getStatusCode());
+    }
+
+    private function socialSignIn(string $provider, string $provider_user_id, ?string $token, array $extra = []): TestResponse
+    {
+        $data = array_merge([
+            'social_provider_id' => $provider,
+            'social_provider_user_id' => $provider_user_id,
+            'project_id' => $this->projectId,
+        ], $extra);
+        if ($token !== null) {
+            $data['social_provider_token'] = $token;
+        }
+        if (isset($data['email'])) {
+            $this->requestEmails[] = $data['email'];
+        }
+
+        // Each call is a separate request: route controllers are not reused between calls, so a
+        // status code set by one call cannot leak into the next.
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+        Auth::forgetGuards();
+
+        return $this->json('POST', route('v4_internal_user.login', ['v' => 4, 'key' => $this->apiKey]), $data);
+    }
+
+    /**
+     * Serves the test key set for Google, Apple and Facebook Limited Login, and the Facebook Graph
+     * answers. No request leaves the test.
+     */
+    private function fakeProviders(?array $facebook_debug_data = null): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([
+            SocialTokenVerifier::GOOGLE_JWKS_URL => Http::response($this->jwks),
+            SocialTokenVerifier::APPLE_JWKS_URL => Http::response($this->jwks),
+            SocialTokenVerifier::FACEBOOK_JWKS_URL => Http::response($this->jwks),
+            SocialTokenVerifier::FACEBOOK_GRAPH_URL . '/debug_token*' => Http::response([
+                'data' => $facebook_debug_data ?? ['is_valid' => false],
+            ]),
+            SocialTokenVerifier::FACEBOOK_GRAPH_URL . '/me*' => Http::response([
+                'id' => $this->facebookSub,
+            ]),
+        ]);
+    }
+
+    private function googleToken(string $sub, array $overrides = [], ?string $private_key = null, string $kid = self::KEY_ID): string
+    {
+        $claims = array_merge($this->claims('https://accounts.google.com', self::GOOGLE_CLIENT_ID, $sub), $overrides);
+
+        return $this->signedToken($claims, $private_key ?? $this->privateKey, $kid);
+    }
+
+    private function appleToken(string $sub, array $overrides = []): string
+    {
+        $claims = array_merge($this->claims('https://appleid.apple.com', self::APPLE_CLIENT_ID, $sub), $overrides);
+
+        return $this->signedToken($claims, $this->privateKey, self::KEY_ID);
+    }
+
+    private function claims(string $issuer, string $audience, string $sub): array
+    {
+        return [
+            'iss' => $issuer,
+            'aud' => $audience,
+            'sub' => $sub,
+            'iat' => time(),
+            'exp' => time() + 3600,
+        ];
+    }
+
+    private function signedToken(array $claims, string $private_key, string $kid): string
+    {
+        return JWT::encode(array_filter($claims, fn ($value) => $value !== null), $private_key, 'RS256', $kid);
+    }
+
+    /**
+     * @return array{0: string, 1: array} a PEM private key and the JWKS with its public key
+     */
+    private function makeKeyPair(string $kid): array
+    {
+        $resource = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        openssl_pkey_export($resource, $private_key);
+        $details = openssl_pkey_get_details($resource);
+
+        $jwks = ['keys' => [[
+            'kty' => 'RSA',
+            'alg' => 'RS256',
+            'use' => 'sig',
+            'kid' => $kid,
+            'n' => JWT::urlsafeB64Encode($details['rsa']['n']),
+            'e' => JWT::urlsafeB64Encode($details['rsa']['e']),
+        ]]];
+
+        return [$private_key, $jwks];
+    }
+
+    private function linkAccount(int $user_id, string $provider, string $provider_user_id): void
+    {
+        DB::connection('dbp_users')->table('user_accounts')->insert([
+            'user_id' => $user_id,
+            'project_id' => $this->projectId,
+            'provider_id' => $provider,
+            'provider_user_id' => $provider_user_id,
+        ]);
+    }
+
+    private function newEmail(): string
+    {
+        $email = 'social-signin-test-' . Str::lower(Str::random(12)) . '@example.test';
+        $this->requestEmails[] = $email;
+
+        return $email;
+    }
+
+    private function countRows(string $table): int
+    {
+        return DB::connection('dbp_users')->table($table)->count();
+    }
+}
