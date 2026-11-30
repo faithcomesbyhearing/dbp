@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Testing\TestResponse;
 use Tests\Feature\Concerns\UserOwnershipFixtures;
 use Tests\TestCase;
@@ -118,6 +120,45 @@ class UserAccountOwnershipTest extends TestCase
         $stored = $this->storedUser($this->userAId);
         $this->assertSame($new_email, $stored->email);
         $this->assertNotSame($password_before, $stored->password);
+        // The new password is stored hashed.
+        $this->assertNotSame('a-new-password-1', $stored->password);
+        $this->assertTrue(Hash::check('a-new-password-1', $stored->password));
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_password_changed_by_profile_update_works_for_sign_in_and_delete(): void
+    {
+        $email = $this->storedUser($this->userAId)->email;
+
+        $this->updateProfile($this->userAId, ['password' => 'a-new-password-2'], $this->userAToken)
+            ->assertStatus(200);
+
+        Auth::forgetGuards();
+        $this->json('POST', route('v4_internal_user.login', ['v' => 4, 'key' => $this->apiKey]), [
+            'email' => $email,
+            'password' => 'a-new-password-2',
+        ])->assertStatus(200)->assertJsonPath('id', $this->userAId);
+
+        $this->deleteUser(['password' => 'a-new-password-2'], $this->userAToken)
+            ->assertStatus(200);
+        $this->assertNotNull($this->storedUser($this->userAId)->deleted_at);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function an_empty_password_in_profile_update_keeps_the_current_password(): void
+    {
+        $password_before = $this->storedUser($this->userAId)->password;
+
+        $this->updateProfile($this->userAId, ['name' => 'Renamed user A', 'password' => ''], $this->userAToken)
+            ->assertStatus(200);
+
+        $this->assertSame($password_before, $this->storedUser($this->userAId)->password);
     }
 
     /**

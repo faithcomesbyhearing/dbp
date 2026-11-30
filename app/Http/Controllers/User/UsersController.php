@@ -722,17 +722,22 @@ class UsersController extends APIController
         }
 
         // Fetch Data
-        $user
-            ->fill($request->only([
-                'name',
-                'first_name',
-                'last_name',
-                'email',
-                'password',
-                'notes',
-                'freshchat_restore_id',
-            ]))
-            ->save();
+        $user_data = $request->only([
+            'name',
+            'first_name',
+            'last_name',
+            'email',
+            'password',
+            'notes',
+            'freshchat_restore_id',
+        ]);
+        // The password is stored hashed, as on sign-up; an empty password leaves the current one.
+        if (isset($user_data['password']) && $user_data['password'] !== '') {
+            $user_data['password'] = \Hash::make($user_data['password']);
+        } else {
+            unset($user_data['password']);
+        }
+        $user->fill($user_data)->save();
 
         if (!$user->profile) {
             Profile::create(['user_id' => $user->id]);
