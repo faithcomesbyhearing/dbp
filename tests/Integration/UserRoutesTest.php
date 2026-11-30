@@ -373,6 +373,7 @@ class UserRoutesTest extends ApiV4Test
 
         $path = route('v4_internal_user.index', array_merge($this->params, ['project_id' => $project_id]));
         $response = $this->withHeaders($this->params)->get($path);
-        $response->assertSuccessful();
+        // The allow-listed key passes the key check; the user list then needs a user token.
+        $response->assertStatus(401);
     }
 }

@@ -289,7 +289,7 @@ Route::name('v4_internal_library_search')
 
 // VERSION 4 | Users (bible.is private)
 Route::name('v4_internal_user.index')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner', 'UserDataAuditLog'])
     ->get('users', 'User\UsersController@index');
 Route::name('v4_internal_user.store')->post(
     'users',

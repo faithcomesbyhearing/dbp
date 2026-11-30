@@ -36,14 +36,15 @@ class UsersController extends APIController
     use CheckProjectMembership;
 
     /**
-     * Returns an index of all users within the system
+     * Returns the calling user when that user is a member of the project
      *
      * @OA\Get(
      *     path="/users",
      *     tags={"Users"},
      *     summary="",
-     *     description="",
+     *     description="Returns only the calling user, identified by the user token, when that user is a member of the project",
      *     operationId="v4_internal_user.index",
+     *     security={{"api_token":{}}},
      *     @OA\Parameter(name="limit",  in="query", description="The number of search results to return",
      *          @OA\Schema(type="integer",default=100)),
      *     @OA\Parameter(name="page",  in="query", description="The current page of the results",
@@ -53,7 +54,8 @@ class UsersController extends APIController
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_index"))
-     *     )
+     *     ),
+     *     @OA\Response(response=401, description="The user token is missing or invalid")
      * )
      *
      * @return \Illuminate\Contracts\View\Factory|\Illuminate\View\View|mixed
@@ -69,6 +71,7 @@ class UsersController extends APIController
         $users_by_project = \DB::connection('dbp_users')->table('project_members')
             ->select(['user_id'])
             ->where('project_members.project_id', $project_id)
+            ->where('project_members.user_id', request()->user()->id)
             ->distinct()
             ->paginate($limit);
 

@@ -261,6 +261,56 @@ class UserAccountOwnershipTest extends TestCase
         $this->assertSame($user_b_before->email, $user_b_after->email);
     }
 
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function user_list_without_a_user_token_is_unauthorized(): void
+    {
+        $this->callApi('GET', 'v4_internal_user.index', ['project_id' => $this->projectId])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function user_list_returns_only_the_calling_user(): void
+    {
+        $response = $this->callApi(
+            'GET',
+            'v4_internal_user.index',
+            ['project_id' => $this->projectId],
+            [],
+            $this->userAToken
+        );
+
+        $response->assertStatus(200);
+        $listed_ids = array_map('intval', array_column($response->json('data'), 'id'));
+        $this->assertSame([$this->userAId], $listed_ids);
+        $this->assertNotContains($this->userBId, $listed_ids);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function user_list_is_empty_for_a_project_the_calling_user_is_not_in(): void
+    {
+        // User A was created for this test and is a member of the fixture project only.
+        $response = $this->callApi(
+            'GET',
+            'v4_internal_user.index',
+            ['project_id' => $this->projectId + 1],
+            [],
+            $this->userAToken
+        );
+
+        $response->assertStatus(200);
+        $this->assertSame([], $response->json('data'));
+    }
+
     private function deleteUser(array $data, ?string $user_token = null): TestResponse
     {
         return $this->callApi('DELETE', 'v4_internal_user.destroy', [], $data, $user_token);
