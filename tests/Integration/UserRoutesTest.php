@@ -364,7 +364,7 @@ class UserRoutesTest extends ApiV4Test
      * @group    travis
      * @test
      */
-    public function whitelistedKeyCanAccessUserEndpoints()
+    public function whitelistedKeyNeedsUserTokenOnUserList()
     {
         $this->whitelistTestKey();
 
