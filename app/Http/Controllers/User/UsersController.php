@@ -19,6 +19,7 @@ use App\Models\User\Study\Note;
 use App\Traits\CheckProjectMembership;
 use App\Transformers\UserTransformer;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 
 use Log;
@@ -611,6 +612,7 @@ class UsersController extends APIController
      *     summary="Update an existing user",
      *     description="",
      *     operationId="v4_internal_user.update",
+     *     security={{"api_token":{}}},
      *     @OA\Parameter(name="id", in="path", description="The user ID for which to retrieve info.", required=true, @OA\Schema(ref="#/components/schemas/User/properties/id")),
      *     @OA\RequestBody(required=true, description="Information supplied for updating an existing user", @OA\MediaType(mediaType="application/json",
      *          @OA\Schema(
@@ -628,7 +630,9 @@ class UsersController extends APIController
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_index"))
-     *     )
+     *     ),
+     *     @OA\Response(response=401, description="The user token is missing or invalid"),
+     *     @OA\Response(response=403, description="The user token does not belong to the requested user")
      * )
      *
      * @param Request $request
@@ -713,7 +717,15 @@ class UsersController extends APIController
 
         // Fetch Data
         $user
-            ->fill($request->except(['v', 'key', 'pretty', 'project_id']))
+            ->fill($request->only([
+                'name',
+                'first_name',
+                'last_name',
+                'email',
+                'password',
+                'notes',
+                'freshchat_restore_id',
+            ]))
             ->save();
 
         if (!$user->profile) {
@@ -723,8 +735,9 @@ class UsersController extends APIController
                 ->first();
         }
 
-        if ($request->profile) {
-            $user->profile->fill($request->profile);
+        if ($request->profile && is_array($request->profile)) {
+            // The profile belongs to the user of the path: its key and timestamps are not taken from the request.
+            $user->profile->fill(Arr::except($request->profile, ['user_id', 'created_at', 'updated_at']));
             if (isset($user->profile['country_id'])) {
                 $valid_country_id = Profile::IsValidCountry($user->profile['country_id']);
                 if (!$valid_country_id) {

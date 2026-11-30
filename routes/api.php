@@ -299,7 +299,7 @@ Route::name('v4_internal_user.show')
     ->middleware(['UserDataAccess', 'UserDataAuditLog'])
     ->get('users/{user_id}', 'User\UsersController@show');
 Route::name('v4_internal_user.update')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner', 'UserDataAuditLog'])
     ->put('users/{user_id}', 'User\UsersController@update');
 Route::name('v4_internal_user.destroy')
     ->middleware(['APIToken:check', 'UserDataAccess', 'UserDataAuditLog'])
