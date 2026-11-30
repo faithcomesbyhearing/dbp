@@ -167,10 +167,103 @@ class UserAccountOwnershipTest extends TestCase
         $this->updateProfile($this->userBId, $changes, $this->userAToken)
             ->assertStatus(403);
 
+        $this->callApi('GET', 'v4_internal_user.show', ['user_id' => $this->userBId])
+            ->assertStatus(401);
+        $this->callApi('GET', 'v4_internal_user.show', ['user_id' => $this->userBId], [], $this->userAToken)
+            ->assertStatus(403);
+
+        $this->deleteUser(['user_id' => $this->userBId, 'password' => 'a-new-password-1'])
+            ->assertStatus(401);
+        $this->deleteUser(['user_id' => $this->userBId, 'password' => 'a-new-password-1'], $this->userAToken)
+            ->assertStatus(403);
+
         $user_b_after = $this->storedUser($this->userBId);
         $this->assertSame($user_b_before->name, $user_b_after->name);
         $this->assertSame($user_b_before->email, $user_b_after->email);
         $this->assertSame($user_b_before->password, $user_b_after->password);
+        $this->assertNull($user_b_after->deleted_at);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function show_and_delete_without_a_user_token_are_unauthorized(): void
+    {
+        $this->callApi('GET', 'v4_internal_user.show', ['user_id' => $this->userAId])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+
+        $this->deleteUser(['password' => 'any-password-1'])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+
+        $this->assertNull($this->storedUser($this->userAId)->deleted_at);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function show_and_delete_with_another_users_token_are_forbidden(): void
+    {
+        $forbidden = [
+            'error' => [
+                'message' => self::FORBIDDEN_MESSAGE,
+                'status_code' => 403,
+            ],
+        ];
+        $user_b_before = $this->storedUser($this->userBId);
+
+        $this->callApi('GET', 'v4_internal_user.show', ['user_id' => $this->userBId], [], $this->userAToken)
+            ->assertStatus(403)
+            ->assertJson($forbidden);
+
+        $this->deleteUser(['user_id' => $this->userBId, 'password' => 'any-password-1'], $this->userAToken)
+            ->assertStatus(403)
+            ->assertJson($forbidden);
+
+        $user_b_after = $this->storedUser($this->userBId);
+        $this->assertNull($user_b_after->deleted_at);
+        $this->assertSame($user_b_before->email, $user_b_after->email);
+        $this->assertNull($this->storedUser($this->userAId)->deleted_at);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_user_reads_own_account_with_own_token(): void
+    {
+        $this->callApi('GET', 'v4_internal_user.show', ['user_id' => $this->userAId], [], $this->userAToken)
+            ->assertStatus(200)
+            ->assertJsonPath('data.id', $this->userAId);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_user_deletes_own_account_with_own_token_and_password(): void
+    {
+        $password = 'own-password-' . $this->userAId;
+        DB::connection('dbp_users')->table('users')
+            ->where('id', $this->userAId)
+            ->update(['password' => bcrypt($password)]);
+        $user_b_before = $this->storedUser($this->userBId);
+
+        $this->deleteUser(['password' => $password], $this->userAToken)
+            ->assertStatus(200);
+
+        $this->assertNotNull($this->storedUser($this->userAId)->deleted_at);
+        $user_b_after = $this->storedUser($this->userBId);
+        $this->assertNull($user_b_after->deleted_at);
+        $this->assertSame($user_b_before->email, $user_b_after->email);
+    }
+
+    private function deleteUser(array $data, ?string $user_token = null): TestResponse
+    {
+        return $this->callApi('DELETE', 'v4_internal_user.destroy', [], $data, $user_token);
     }
 
     private function updateProfile(int $user_id, array $data, ?string $user_token = null): TestResponse

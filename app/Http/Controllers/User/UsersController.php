@@ -97,12 +97,15 @@ class UsersController extends APIController
      *     summary="Returns a single user",
      *     description="",
      *     operationId="v4_internal_user.show",
+     *     security={{"api_token":{}}},
      *     @OA\Parameter(name="id", in="path", description="The user ID for which to retrieve info.", required=true, @OA\Schema(ref="#/components/schemas/User/properties/id")),
      *     @OA\Response(
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_show"))
-     *     )
+     *     ),
+     *     @OA\Response(response=401, description="The user token is missing or invalid"),
+     *     @OA\Response(response=403, description="The user token does not belong to the requested user")
      * )
      *
      * @param $id
@@ -777,7 +780,8 @@ class UsersController extends APIController
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(type="string"))
-     *     )
+     *     ),
+     *     @OA\Response(response=403, description="The user_id of the request does not belong to the user token")
      * )
      *
      * @return Response
