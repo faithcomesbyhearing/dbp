@@ -86,16 +86,6 @@ return [
   'reCaptchSecret' => env('RE_CAP_SECRET', 'YOURGOOGLECAPTCHAsecretHERE'),
 
   /*
-   * Google Maps API V3 Status
-   */
-  'googleMapsAPIStatus' => env('GOOGLEMAPS_API_STATUS', false),
-
-  /*
-   * Google Maps API Key
-   */
-  'googleMapsAPIKey' => env('GOOGLEMAPS_API_KEY'),
-
-  /*
    * DropZone CDN
    */
   'dropZoneJsCDN' => env(
