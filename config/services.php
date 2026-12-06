@@ -74,6 +74,6 @@ return [
 
     'bbhub' => [
         'url' => env('BBHUB_BASE_URL'),
-        'service_timeout' => env('BBHUB_SERVICE_TIMEOUT', 1200),
+        'service_timeout' => env('BBHUB_SERVICE_TIMEOUT', 55),
     ],
 ];
