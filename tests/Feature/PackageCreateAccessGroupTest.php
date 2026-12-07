@@ -152,6 +152,44 @@ class PackageCreateAccessGroupTest extends TestCase
      * @group package_create
      * @test
      */
+    public function package_create_calls_hub_once_and_returns_503_when_hub_times_out(): void
+    {
+        config(['settings.package_create_access_group_ids' => (string) $this->allowedGroupId]);
+        config(['services.bbhub.url' => 'https://bbhub.test']);
+
+        Http::fake([
+            '*' => Http::failedConnection('cURL error 28: Operation timed out after 55000 milliseconds with 0 bytes received'),
+        ]);
+
+        $response = $this->callPackageCreate($this->allowedKey);
+
+        $response->assertStatus(503);
+        Http::assertSentCount(1);
+    }
+
+    /**
+     * @group package_create
+     * @test
+     */
+    public function package_create_calls_hub_once_and_returns_503_when_hub_is_unreachable(): void
+    {
+        config(['settings.package_create_access_group_ids' => (string) $this->allowedGroupId]);
+        config(['services.bbhub.url' => 'https://bbhub.test']);
+
+        Http::fake([
+            '*' => Http::failedConnection(),
+        ]);
+
+        $response = $this->callPackageCreate($this->allowedKey);
+
+        $response->assertStatus(503);
+        Http::assertSentCount(1);
+    }
+
+    /**
+     * @group package_create
+     * @test
+     */
     public function package_create_refuses_when_key_is_outside_allowed_group(): void
     {
         config(['settings.package_create_access_group_ids' => (string) $this->allowedGroupId]);
