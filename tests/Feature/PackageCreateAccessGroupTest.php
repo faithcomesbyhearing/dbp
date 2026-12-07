@@ -156,15 +156,26 @@ class PackageCreateAccessGroupTest extends TestCase
     {
         config(['settings.package_create_access_group_ids' => (string) $this->allowedGroupId]);
         config(['services.bbhub.url' => 'https://bbhub.test']);
+        // Set explicitly, so a local .env with another value does not change the test.
+        // The value the deployed app reads is checked on Stage.
+        config(['services.bbhub.service_timeout' => 55]);
 
+        $timeoutSentToHttpClient = null;
         Http::fake([
-            '*' => Http::failedConnection('cURL error 28: Operation timed out after 55000 milliseconds with 0 bytes received'),
+            '*' => function ($request, array $options) use (&$timeoutSentToHttpClient) {
+                $timeoutSentToHttpClient = $options['timeout'] ?? null;
+
+                return Http::failedConnection(
+                    'cURL error 28: Operation timed out after 55000 milliseconds with 0 bytes received'
+                )($request);
+            },
         ]);
 
         $response = $this->callPackageCreate($this->allowedKey);
 
         $response->assertStatus(503);
         Http::assertSentCount(1);
+        $this->assertSame(55, $timeoutSentToHttpClient);
     }
 
     /**

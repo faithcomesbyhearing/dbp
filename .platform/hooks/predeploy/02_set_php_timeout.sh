@@ -9,8 +9,11 @@ set -e
 # Only uncommented lines are removed; the commented defaults in www.conf stay.
 
 PHP_FPM_POOL="/etc/php-fpm.d/www.conf"
+# One pattern for both the check and the removal, so a line such as
+# request_terminate_timeout_track_finished neither matches nor triggers a restart.
+PR_1077_LINES="^(request_terminate_timeout|php_admin_value\[max_execution_time\])[[:space:]]*="
 
-if grep -qE "^(request_terminate_timeout|php_admin_value\[max_execution_time\])" "$PHP_FPM_POOL"; then
-  sed -i -E "/^(request_terminate_timeout|php_admin_value\[max_execution_time\])[[:space:]]*=/d" "$PHP_FPM_POOL"
+if grep -qE "$PR_1077_LINES" "$PHP_FPM_POOL"; then
+  sed -i -E "/$PR_1077_LINES/d" "$PHP_FPM_POOL"
   systemctl restart php-fpm
 fi
