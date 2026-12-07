@@ -73,16 +73,23 @@ class UserTokenOwner
     }
 
     /**
-     * The user ids the request names: the user_id of the path and the user_id of the input.
-     * Both are checked, because some actions also read or store the input user_id.
+     * The user ids the request names: the user_id of the path, and the user_id of the header,
+     * the input and the session (the sources checkParam() reads).
+     * All are checked, because some actions also read or store the user_id through checkParam().
      *
      * @return array
      */
     private function requestedUserIds(Request $request): array
     {
         $user_ids = [];
+        $sources = [
+            $request->route('user_id'),
+            $request->header('user_id'),
+            $request->input('user_id'),
+            session()->get('user_id'),
+        ];
 
-        foreach ([$request->route('user_id'), $request->input('user_id')] as $user_id) {
+        foreach ($sources as $user_id) {
             if ($user_id !== null && $user_id !== '') {
                 $user_ids[] = is_array($user_id) ? json_encode($user_id) : $user_id;
             }

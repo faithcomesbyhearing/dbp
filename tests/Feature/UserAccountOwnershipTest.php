@@ -37,6 +37,8 @@ class UserAccountOwnershipTest extends TestCase
         ]);
 
         config(['auth.compat_users.api_keys.user_data_access' => $this->apiKey]);
+        // No API key is on the profile update grace list unless a test puts it there.
+        config(['auth.user_token_grace.profile_update' => '']);
     }
 
     protected function tearDown(): void
@@ -159,6 +161,54 @@ class UserAccountOwnershipTest extends TestCase
             ->assertStatus(200);
 
         $this->assertSame($password_before, $this->storedUser($this->userAId)->password);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_short_password_in_profile_update_is_rejected_as_on_sign_up(): void
+    {
+        $password_before = $this->storedUser($this->userAId)->password;
+
+        $this->updateProfile($this->userAId, ['password' => 'short12'], $this->userAToken)
+            ->assertStatus(422);
+
+        $this->assertSame($password_before, $this->storedUser($this->userAId)->password);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_user_id_header_of_another_user_is_forbidden(): void
+    {
+        $user_b_before = $this->storedUser($this->userBId);
+
+        $this->callApiWithUserIdHeader('DELETE', 'v4_internal_user.destroy', [], $this->userBId)
+            ->assertStatus(403)
+            ->assertJson([
+                'error' => [
+                    'message' => self::FORBIDDEN_MESSAGE,
+                    'status_code' => 403,
+                ],
+            ]);
+        $this->callApiWithUserIdHeader('GET', 'v4_internal_user.index', ['project_id' => $this->projectId], $this->userBId)
+            ->assertStatus(403);
+
+        $this->assertNull($this->storedUser($this->userAId)->deleted_at);
+        $this->assertSame($user_b_before->email, $this->storedUser($this->userBId)->email);
+        $this->assertNull($this->storedUser($this->userBId)->deleted_at);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_user_id_header_of_the_calling_user_is_allowed(): void
+    {
+        $this->callApiWithUserIdHeader('GET', 'v4_internal_user.index', ['project_id' => $this->projectId], $this->userAId)
+            ->assertStatus(200);
     }
 
     /**
@@ -352,6 +402,133 @@ class UserAccountOwnershipTest extends TestCase
         $this->assertSame([], $response->json('data'));
     }
 
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_updates_a_profile_without_a_user_token(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+        $restore_id = 'restore-' . $this->userAId;
+
+        $this->updateProfile($this->userAId, [
+            'name' => 'Renamed on grace',
+            'freshchat_restore_id' => $restore_id,
+            'profile' => ['bio' => 'Bio set on grace'],
+        ])->assertStatus(200);
+
+        $stored = $this->storedUser($this->userAId);
+        $this->assertSame('Renamed on grace', $stored->name);
+        $this->assertSame($restore_id, $stored->freshchat_restore_id);
+        $this->assertSame($before->email, $stored->email);
+        $this->assertSame($before->password, $stored->password);
+        $this->assertSame(
+            'Bio set on grace',
+            DB::connection('dbp_users')->table('profiles')->where('user_id', $this->userAId)->value('bio')
+        );
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_cannot_change_email_or_password(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+        $grace_error = [
+            'error' => [
+                'message' => 'Email and password can only be changed with the user\'s own token.',
+                'status_code' => 403,
+            ],
+        ];
+
+        $this->updateProfile($this->userAId, [
+            'name' => 'Renamed on grace',
+            'email' => 'ownership-test-grace-' . $this->userAId . '@example.test',
+        ])->assertStatus(403)->assertJson($grace_error);
+
+        $this->updateProfile($this->userAId, [
+            'name' => 'Renamed on grace',
+            'password' => 'a-new-password-1',
+        ])->assertStatus(403)->assertJson($grace_error);
+
+        $stored = $this->storedUser($this->userAId);
+        $this->assertSame($before->name, $stored->name);
+        $this->assertSame($before->email, $stored->email);
+        $this->assertSame($before->password, $stored->password);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_not_on_the_grace_list_needs_a_user_token_for_profile_update(): void
+    {
+        config(['auth.user_token_grace.profile_update' => 'bible-is-mobile-key']);
+
+        $this->updateProfile($this->userAId, ['name' => 'Renamed without token'])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+
+        $this->assertUserName($this->userAId, 'Ownership test a');
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_with_another_users_token_is_forbidden(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $user_b_before = $this->storedUser($this->userBId);
+
+        $this->updateProfile($this->userBId, ['name' => 'Renamed by user A'], $this->userAToken)
+            ->assertStatus(403)
+            ->assertJson([
+                'error' => [
+                    'message' => self::FORBIDDEN_MESSAGE,
+                    'status_code' => 403,
+                ],
+            ]);
+
+        $this->assertSame($user_b_before->name, $this->storedUser($this->userBId)->name);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function the_grace_list_does_not_cover_show_delete_or_the_user_list(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+
+        $this->callApi('GET', 'v4_internal_user.show', ['user_id' => $this->userAId])
+            ->assertStatus(401);
+        $this->deleteUser(['password' => 'any-password-1'])
+            ->assertStatus(401);
+        $this->callApi('GET', 'v4_internal_user.index', ['project_id' => $this->projectId])
+            ->assertStatus(401);
+
+        $this->assertNull($this->storedUser($this->userAId)->deleted_at);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_changes_the_email_with_the_users_own_token(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $new_email = 'ownership-test-own-grace-' . $this->userAId . '@example.test';
+
+        $this->updateProfile($this->userAId, ['email' => $new_email], $this->userAToken)
+            ->assertStatus(200);
+
+        $this->assertSame($new_email, $this->storedUser($this->userAId)->email);
+    }
+
     private function deleteUser(array $data, ?string $user_token = null): TestResponse
     {
         return $this->callApi('DELETE', 'v4_internal_user.destroy', [], $data, $user_token);
@@ -365,6 +542,25 @@ class UserAccountOwnershipTest extends TestCase
         ];
 
         return $this->callApi('PUT', 'v4_internal_user.update', ['user_id' => $user_id], $data, $user_token);
+    }
+
+    /**
+     * A call with user A's token that names a user in the user_id header.
+     */
+    private function callApiWithUserIdHeader(
+        string $method,
+        string $route_name,
+        array $route_params,
+        int $header_user_id
+    ): TestResponse {
+        Auth::forgetGuards();
+
+        $url = route($route_name, array_merge($route_params, ['v' => 4, 'key' => $this->apiKey]));
+
+        return $this->json($method, $url, ['password' => 'any-password-1'], [
+            'Authorization' => 'Bearer ' . $this->userAToken,
+            'user_id' => (string) $header_user_id,
+        ]);
     }
 
     private function storedUser(int $user_id): ?object

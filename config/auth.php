@@ -88,6 +88,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | User token grace list
+    |--------------------------------------------------------------------------
+    |
+    | API keys (comma-separated key values) that may make one call without the
+    | user token of the user it works on, until their client sends the token.
+    | Each scope covers one call only. Remove a key to end its grace.
+    | Empty means no grace. Email and password never change through it.
+    |
+    */
+
+    'user_token_grace' => [
+        'profile_update' => env('USER_TOKEN_GRACE_PROFILE_UPDATE_KEYS', ''),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Resetting Passwords
     |--------------------------------------------------------------------------
     |

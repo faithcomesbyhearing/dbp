@@ -4,6 +4,7 @@ namespace App\Http\Controllers\User;
 
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 use App\Http\Controllers\APIController;
+use App\Http\Middleware\UserTokenOwner;
 use App\Mail\ProjectVerificationEmail;
 
 use App\Models\User\Project;
@@ -662,6 +663,16 @@ class UsersController extends APIController
             );
         }
 
+        // Without the user's own token (grace list), email and password stay as they are
+        if (UserTokenOwner::graceScope($request) !== null
+            && ($request->has('password')
+                || ($request->has('email') && $request->email !== $user->email))
+        ) {
+            return $this->setStatusCode(HttpResponse::HTTP_FORBIDDEN)->replyWithError(
+                'Email and password can only be changed with the user\'s own token.'
+            );
+        }
+
         // Validate Request
         $invalidRequest = $this->validateUser($user->email !== $request->email);
         if ($invalidRequest) {
@@ -1004,7 +1015,7 @@ class UsersController extends APIController
             'password' =>
                 request()->method() === 'POST'
                     ? 'required_without:social_provider_id|min:8'
-                    : ''
+                    : 'nullable|min:8'
         ];
 
         if ($validate_email) {
