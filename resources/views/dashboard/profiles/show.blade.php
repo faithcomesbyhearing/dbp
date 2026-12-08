@@ -59,13 +59,7 @@
 
 								@if($user->profile->location)
 									<dt>{{ trans('profile.showProfileLocation') }}</dt>
-									<dd>{{ $user->profile->location }} <br />
-
-										@if(config('settings.googleMapsAPIStatus'))
-											Latitude: <span id="latitude"></span> / Longitude: <span id="longitude"></span> <br />
-
-											<div id="map-canvas"></div>
-										@endif</dd>
+									<dd>{{ $user->profile->location }}</dd>
 								@endif
 
 								@if ($user->profile->bio)
