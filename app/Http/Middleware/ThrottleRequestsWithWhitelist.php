@@ -41,10 +41,18 @@ class ThrottleRequestsWithWhitelist extends ThrottleRequests
      * IP of the connection it received to the END of X-Forwarded-For, so the
      * right-most entry is the address the ALB actually observed — a value a client
      * cannot forge (anything a client puts in X-Forwarded-For is pushed left when the
-     * ALB appends the real source). We deliberately use this right-most entry instead
-     * of $request->ip(), which returns the spoofable left-most entry because
-     * TrustProxies is set to '*'. When X-Forwarded-For is absent (e.g. local/direct
-     * requests) we fall back to REMOTE_ADDR.
+     * ALB appends the real source).
+     *
+     * With TrustProxies set to '*', Laravel trusts only the immediate peer
+     * (REMOTE_ADDR), so $request->ip() is the right-most untrusted X-Forwarded-For
+     * entry, i.e. the same ALB-appended address, not the left-most one. The
+     * rate-limit counter uses $request->ip() through the parent ThrottleRequests,
+     * so a forged left-most value does not change the counter key.
+     *
+     * This method reads that right-most entry from the raw header for whitelist
+     * matching, so the exemption check stays tied to the ALB-appended address
+     * regardless of the proxy-trust setting. When X-Forwarded-For is absent
+     * (e.g. local/direct requests) we fall back to REMOTE_ADDR.
      *
      * @param \Illuminate\Http\Request $request The incoming HTTP request.
      * @return string|null The resolved client IP address, or null if it cannot be determined.
