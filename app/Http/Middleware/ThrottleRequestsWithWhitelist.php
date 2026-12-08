@@ -45,9 +45,11 @@ class ThrottleRequestsWithWhitelist extends ThrottleRequests
      *
      * With TrustProxies set to '*', Laravel trusts only the immediate peer
      * (REMOTE_ADDR), so $request->ip() is the right-most untrusted X-Forwarded-For
-     * entry, i.e. the same ALB-appended address, not the left-most one. The
-     * rate-limit counter uses $request->ip() through the parent ThrottleRequests,
-     * so a forged left-most value does not change the counter key.
+     * entry, i.e. the same ALB-appended address, not the left-most one. For
+     * unauthenticated requests the parent ThrottleRequests keys the rate-limit
+     * counter on $request->ip() (signed-in users are keyed on their user
+     * identifier instead), so a forged left-most value does not change the
+     * counter key.
      *
      * This method reads that right-most entry from the raw header for whitelist
      * matching, so the exemption check stays tied to the ALB-appended address

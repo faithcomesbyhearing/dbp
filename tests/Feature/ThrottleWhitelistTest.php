@@ -197,10 +197,10 @@ class ThrottleWhitelistTest extends TestCase
     }
 
     /**
-     * Regression pin: with TrustProxies set to '*', Laravel keys the rate limiter on
-     * the right-most X-Forwarded-For address (the one the ALB appended), so changing
-     * only the forged left-most value must not open a new rate-limit bucket. Both
-     * requests are the same caller at the load balancer.
+     * Regression pin: with TrustProxies set to '*', Laravel keys the rate limiter for
+     * unauthenticated requests on the right-most X-Forwarded-For address (the one the
+     * ALB appended), so changing only the forged left-most value must not open a new
+     * rate-limit bucket. Both requests are the same caller at the load balancer.
      *
      * @group throttle_whitelist
      * @test
