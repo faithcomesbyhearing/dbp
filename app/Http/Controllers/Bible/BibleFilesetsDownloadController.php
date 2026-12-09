@@ -338,18 +338,19 @@ class BibleFilesetsDownloadController extends APIController
             return $this->replyWithError('BBHub is unavailable.');
         }
         $url =$baseUrl . '/audio/create-by-filesets';
-        $timeout = (int) config('services.bbhub.service_timeout', 60);
+        // The Hub call must end before nginx and the load balancer give up at 60 s,
+        // so dbp answers with its own error and frees the worker. It is made once,
+        // without retries: a timeout is a ConnectionException too, and a retry would
+        // start another package build on the Hub. (PBI-106936)
+        $timeout = (int) config('services.bbhub.service_timeout', 55);
 
         try {
-            $upstream = Http::retry(3, 100, function ($exception) {
-                return $exception instanceof ConnectionException;
-            })
-                ->timeout($timeout)
+            $upstream = Http::timeout($timeout)
                 ->acceptJson()
                 ->asJson()
                 ->post($url, $payload);
         } catch (ConnectionException $e) {
-            \Log::warning('BBHub connection failed after retries', [
+            \Log::warning('BBHub connection failed or timed out', [
                 'url' => $url,
                 'exception' => $e->getMessage(),
             ]);
