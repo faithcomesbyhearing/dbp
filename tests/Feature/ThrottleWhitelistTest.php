@@ -8,6 +8,8 @@ use Tests\TestCase;
 class ThrottleWhitelistTest extends TestCase
 {
     private const TEST_ROUTE = '/test-throttle';
+    private const SMALL_LIMIT_ROUTE = '/test-throttle-small';
+    private const SMALL_LIMIT = 3;
 
     // Test-only IP addresses (RFC 5737 documentation range — not routable)
     private const TRUSTED_IP_1 = '192.0.2.1';
@@ -25,6 +27,10 @@ class ThrottleWhitelistTest extends TestCase
         parent::setUp();
 
         Route::middleware(['throttle:60,1'])->get(self::TEST_ROUTE, function () {
+            return response()->json(['status' => 'ok']);
+        });
+
+        Route::middleware(['throttle:' . self::SMALL_LIMIT . ',1'])->get(self::SMALL_LIMIT_ROUTE, function () {
             return response()->json(['status' => 'ok']);
         });
     }
@@ -188,6 +194,99 @@ class ThrottleWhitelistTest extends TestCase
             $response->headers->has('X-RateLimit-Limit'),
             'Spoofed left-most X-Forwarded-For must NOT bypass rate limiting'
         );
+    }
+
+    /**
+     * Regression pin: with TrustProxies set to '*', Laravel keys the rate limiter for
+     * unauthenticated requests on the right-most X-Forwarded-For address (the one the
+     * ALB appended), so changing only the forged left-most value must not open a new
+     * rate-limit bucket. Both requests are the same caller at the load balancer.
+     *
+     * @group throttle_whitelist
+     * @test
+     */
+    public function forged_leftmost_xff_shares_one_rate_limit_bucket()
+    {
+        config(['app.ip_trusted_no_rate_limit' => '']);
+
+        $first = $this->call('GET', self::TEST_ROUTE, [], [], [], [
+            'REMOTE_ADDR'          => self::ALB_REMOTE_ADDR,
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.1, ' . self::ATTACKER_IP,
+        ]);
+
+        $second = $this->call('GET', self::TEST_ROUTE, [], [], [], [
+            'REMOTE_ADDR'          => self::ALB_REMOTE_ADDR,
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.2, ' . self::ATTACKER_IP,
+        ]);
+
+        $first->assertStatus(200);
+        $second->assertStatus(200);
+        $this->assertSame(
+            (int) $first->headers->get('X-RateLimit-Remaining') - 1,
+            (int) $second->headers->get('X-RateLimit-Remaining'),
+            'Requests with different forged left-most addresses must share one counter'
+        );
+    }
+
+    /**
+     * Rotating the forged left-most X-Forwarded-For value while the ALB-appended
+     * right-most address stays the same must still hit the limit and return 429.
+     * Another caller (different right-most address) keeps its own counter.
+     *
+     * @group throttle_whitelist
+     * @test
+     */
+    public function forged_leftmost_xff_is_throttled_at_small_limit()
+    {
+        config(['app.ip_trusted_no_rate_limit' => '']);
+
+        for ($i = 1; $i <= self::SMALL_LIMIT; $i++) {
+            $response = $this->call('GET', self::SMALL_LIMIT_ROUTE, [], [], [], [
+                'REMOTE_ADDR'          => self::ALB_REMOTE_ADDR,
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.' . $i . ', ' . self::ATTACKER_IP,
+            ]);
+
+            $response->assertStatus(200);
+        }
+
+        $response = $this->call('GET', self::SMALL_LIMIT_ROUTE, [], [], [], [
+            'REMOTE_ADDR'          => self::ALB_REMOTE_ADDR,
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.' . (self::SMALL_LIMIT + 1) . ', ' . self::ATTACKER_IP,
+        ]);
+
+        $response->assertStatus(429);
+
+        $response = $this->call('GET', self::SMALL_LIMIT_ROUTE, [], [], [], [
+            'REMOTE_ADDR'          => self::ALB_REMOTE_ADDR,
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.1, ' . self::UNTRUSTED_IP,
+        ]);
+
+        $response->assertStatus(200);
+    }
+
+    /**
+     * A whitelisted right-most X-Forwarded-For address stays exempt past the limit,
+     * whatever forged left-most value comes with it.
+     *
+     * @group throttle_whitelist
+     * @test
+     */
+    public function whitelisted_rightmost_xff_is_not_throttled_past_small_limit()
+    {
+        config(['app.ip_trusted_no_rate_limit' => self::TRUSTED_IP_1]);
+
+        for ($i = 1; $i <= self::SMALL_LIMIT + 2; $i++) {
+            $response = $this->call('GET', self::SMALL_LIMIT_ROUTE, [], [], [], [
+                'REMOTE_ADDR'          => self::ALB_REMOTE_ADDR,
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.' . $i . ', ' . self::TRUSTED_IP_1,
+            ]);
+
+            $response->assertStatus(200);
+            $this->assertFalse(
+                $response->headers->has('X-RateLimit-Limit'),
+                "Whitelisted right-most X-Forwarded-For should not be rate limited (request {$i})"
+            );
+        }
     }
 
     /**
