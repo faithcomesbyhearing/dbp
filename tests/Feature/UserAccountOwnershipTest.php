@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\Feature\Concerns\UserOwnershipFixtures;
 use Tests\TestCase;
@@ -99,7 +100,9 @@ class UserAccountOwnershipTest extends TestCase
     public function a_user_updates_own_profile_with_own_token(): void
     {
         $this->updateProfile($this->userAId, ['name' => 'Renamed user A'], $this->userAToken)
-            ->assertStatus(200);
+            ->assertStatus(200)
+            ->assertJsonPath('success', 'User updated')
+            ->assertJsonPath('user.id', $this->userAId);
 
         $this->assertUserName($this->userAId, 'Renamed user A');
     }
@@ -172,6 +175,34 @@ class UserAccountOwnershipTest extends TestCase
         $password_before = $this->storedUser($this->userAId)->password;
 
         $this->updateProfile($this->userAId, ['password' => 'short12'], $this->userAToken)
+            ->assertStatus(422);
+
+        $this->assertSame($password_before, $this->storedUser($this->userAId)->password);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_password_that_is_not_a_string_in_profile_update_is_rejected(): void
+    {
+        $password_before = $this->storedUser($this->userAId)->password;
+
+        $this->updateProfile($this->userAId, ['password' => array_fill(0, 8, 'abcdefgh')], $this->userAToken)
+            ->assertStatus(422);
+
+        $this->assertSame($password_before, $this->storedUser($this->userAId)->password);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_password_of_only_spaces_in_profile_update_is_rejected(): void
+    {
+        $password_before = $this->storedUser($this->userAId)->password;
+
+        $this->updateProfile($this->userAId, ['password' => str_repeat(' ', 10)], $this->userAToken)
             ->assertStatus(422);
 
         $this->assertSame($password_before, $this->storedUser($this->userAId)->password);
@@ -433,6 +464,31 @@ class UserAccountOwnershipTest extends TestCase
      * @group user_account_ownership
      * @test
      */
+    public function a_key_on_the_grace_list_gets_only_the_success_message(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+
+        // No email and no user token in this call.
+        $response = $this->callApi('PUT', 'v4_internal_user.update', ['user_id' => $this->userAId], [
+            'name' => 'Renamed on grace without email',
+            'project_id' => $this->projectId,
+        ]);
+
+        $response->assertStatus(200)->assertExactJson(['success' => 'User updated']);
+        $this->assertStringNotContainsString($before->email, $response->getContent());
+
+        $stored = $this->storedUser($this->userAId);
+        $this->assertSame('Renamed on grace without email', $stored->name);
+        $this->assertNotNull($stored->email);
+        $this->assertSame($before->email, $stored->email);
+        $this->assertSame($before->password, $stored->password);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
     public function a_key_on_the_grace_list_cannot_change_email_or_password(): void
     {
         config(['auth.user_token_grace.profile_update' => $this->apiKey]);
@@ -466,7 +522,7 @@ class UserAccountOwnershipTest extends TestCase
      */
     public function a_key_not_on_the_grace_list_needs_a_user_token_for_profile_update(): void
     {
-        config(['auth.user_token_grace.profile_update' => 'bible-is-mobile-key']);
+        config(['auth.user_token_grace.profile_update' => 'another-listed-key']);
 
         $this->updateProfile($this->userAId, ['name' => 'Renamed without token'])
             ->assertStatus(401)
@@ -494,6 +550,102 @@ class UserAccountOwnershipTest extends TestCase
             ]);
 
         $this->assertSame($user_b_before->name, $this->storedUser($this->userBId)->name);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_with_an_invalid_user_token_is_unauthorized(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+
+        $this->updateProfile($this->userAId, ['name' => 'Renamed with an invalid token'], 'not-a-valid-token')
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+
+        $this->callApi(
+            'PUT',
+            'v4_internal_user.update',
+            ['user_id' => $this->userAId, 'api_token' => 'not-a-valid-token'],
+            [
+                'name' => 'Renamed with an invalid token',
+                'project_id' => $this->projectId,
+            ]
+        )->assertStatus(401)->assertJson(['status_code' => 401]);
+
+        $this->assertSame($before->name, $this->storedUser($this->userAId)->name);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_with_an_expired_user_token_is_unauthorized(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+
+        // The tokens guard accepts a token for one year after it is created.
+        $expired_token = Str::random(60);
+        $token_id = DB::connection('dbp_users')->table('user_api_tokens')->insertGetId([
+            'user_id' => $this->userAId,
+            'api_token' => hash('sha256', $expired_token),
+            'created_at' => now()->subYears(2),
+        ]);
+        $this->recordCreatedRow('dbp_users', 'user_api_tokens', $token_id);
+
+        $this->updateProfile($this->userAId, ['name' => 'Renamed with an expired token'], $expired_token)
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+
+        $this->assertSame($before->name, $this->storedUser($this->userAId)->name);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_with_an_empty_password_keeps_the_password(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+
+        $this->updateProfile($this->userAId, [
+            'name' => 'Renamed on grace with an empty password',
+            'password' => '',
+        ])->assertStatus(200)->assertExactJson(['success' => 'User updated']);
+
+        $stored = $this->storedUser($this->userAId);
+        $this->assertSame('Renamed on grace with an empty password', $stored->name);
+        $this->assertSame($before->password, $stored->password);
+        $this->assertSame($before->email, $stored->email);
+    }
+
+    /**
+     * @group user_account_ownership
+     * @test
+     */
+    public function a_key_on_the_grace_list_cannot_change_the_email_case(): void
+    {
+        config(['auth.user_token_grace.profile_update' => $this->apiKey]);
+        $before = $this->storedUser($this->userAId);
+        $this->assertNotSame(Str::upper($before->email), $before->email);
+
+        $this->updateProfile($this->userAId, [
+            'name' => 'Renamed on grace with an upper-case email',
+            'email' => Str::upper($before->email),
+        ])->assertStatus(403)->assertJson([
+            'error' => [
+                'message' => 'Email and password can only be changed with the user\'s own token.',
+                'status_code' => 403,
+            ],
+        ]);
+
+        $stored = $this->storedUser($this->userAId);
+        $this->assertSame($before->email, $stored->email);
+        $this->assertSame($before->name, $stored->name);
     }
 
     /**

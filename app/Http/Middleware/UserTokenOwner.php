@@ -22,6 +22,7 @@ class UserTokenOwner
      *
      * The call needs the user token of the user it works on:
      * - no user token: 401, unless the API key is on the grace list of $grace_scope;
+     * - a user token that is sent but not valid: 401, also for a key on the grace list;
      * - a user token for another user than the requested user_id: 403.
      *
      * @param  \Illuminate\Http\Request  $request
@@ -37,7 +38,10 @@ class UserTokenOwner
         Auth::shouldUse('tokens');
 
         if (!$user) {
-            if ($grace_scope !== '' && $this->isKeyOnGraceList(checkParam('key'), $grace_scope)) {
+            if ($grace_scope !== ''
+                && !$this->userTokenSent($request)
+                && $this->isKeyOnGraceList(checkParam('key'), $grace_scope)
+            ) {
                 $request->attributes->set(self::GRACE_ATTRIBUTE, $grace_scope);
                 $this->logGrace($request, $grace_scope);
                 return $next($request);
@@ -96,6 +100,28 @@ class UserTokenOwner
         }
 
         return $user_ids;
+    }
+
+    /**
+     * Whether the request carries a user token in any source the tokens guard reads:
+     * the api_token query or input, the Bearer header, or the HTTP Basic password.
+     */
+    private function userTokenSent(Request $request): bool
+    {
+        $sources = [
+            $request->query('api_token'),
+            $request->input('api_token'),
+            $request->bearerToken(),
+            $request->getPassword(),
+        ];
+
+        foreach ($sources as $token) {
+            if ($token !== null && $token !== '') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function isKeyOnGraceList($api_key, string $grace_scope): bool

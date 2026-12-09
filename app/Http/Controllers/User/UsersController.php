@@ -664,8 +664,9 @@ class UsersController extends APIController
         }
 
         // Without the user's own token (grace list), email and password stay as they are
-        if (UserTokenOwner::graceScope($request) !== null
-            && ($request->has('password')
+        $on_grace = UserTokenOwner::graceScope($request) !== null;
+        if ($on_grace
+            && (($request->input('password') !== null && $request->input('password') !== '')
                 || ($request->has('email') && $request->email !== $user->email))
         ) {
             return $this->setStatusCode(HttpResponse::HTTP_FORBIDDEN)->replyWithError(
@@ -674,7 +675,8 @@ class UsersController extends APIController
         }
 
         // Validate Request
-        $invalidRequest = $this->validateUser($user->email !== $request->email);
+        // On the grace list the email is absent or equal to the stored one
+        $invalidRequest = $this->validateUser($on_grace ? false : $user->email !== $request->email);
         if ($invalidRequest) {
             return $invalidRequest;
         }
@@ -774,6 +776,9 @@ class UsersController extends APIController
         }
 
         if ($this->api) {
+            if ($on_grace) {
+                return $this->reply(['success' => 'User updated']);
+            }
             return $this->reply(['success' => 'User updated', 'user' => $user]);
         }
         return view('dashboard.users.show', $id);
@@ -1015,7 +1020,7 @@ class UsersController extends APIController
             'password' =>
                 request()->method() === 'POST'
                     ? 'required_without:social_provider_id|min:8'
-                    : 'nullable|min:8'
+                    : 'nullable|string|min:8'
         ];
 
         if ($validate_email) {
@@ -1025,6 +1030,16 @@ class UsersController extends APIController
         Validator::extend('unique_social_provider', AccountValidator::class);
 
         $validator = Validator::make(request()->all(), $rules);
+
+        // The validator skips its rules for a value of only spaces, so such a password is checked here.
+        if (request()->method() !== 'POST') {
+            $validator->after(function ($validator) {
+                $password = request()->input('password');
+                if (is_string($password) && $password !== '' && trim($password) === '') {
+                    $validator->errors()->add('password', 'The password must not be only spaces.');
+                }
+            });
+        }
 
         if ($validator->fails()) {
             return $this->setStatusCode(Response::HTTP_UNPROCESSABLE_ENTITY)->replyWithError(

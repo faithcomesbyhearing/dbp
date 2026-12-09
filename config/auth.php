@@ -91,10 +91,9 @@ return [
     | User token grace list
     |--------------------------------------------------------------------------
     |
-    | API keys (comma-separated key values) that may make one call without the
-    | user token of the user it works on, until their client sends the token.
-    | Each scope covers one call only. Remove a key to end its grace.
-    | Empty means no grace. Email and password never change through it.
+    | API keys (comma-separated key values), per route scope, that may call
+    | that route without a user token. Empty means none. Email and password
+    | do not change through it.
     |
     */
 
