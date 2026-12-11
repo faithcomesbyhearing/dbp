@@ -4,6 +4,7 @@ namespace App\Http\Controllers\User;
 
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 use App\Http\Controllers\APIController;
+use App\Http\Middleware\UserTokenOwner;
 use App\Mail\ProjectVerificationEmail;
 
 use App\Models\User\Project;
@@ -19,6 +20,7 @@ use App\Models\User\Study\Note;
 use App\Traits\CheckProjectMembership;
 use App\Transformers\UserTransformer;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 
 use Log;
@@ -35,14 +37,15 @@ class UsersController extends APIController
     use CheckProjectMembership;
 
     /**
-     * Returns an index of all users within the system
+     * Returns the calling user when that user is a member of the project
      *
      * @OA\Get(
      *     path="/users",
      *     tags={"Users"},
      *     summary="",
-     *     description="",
+     *     description="Returns only the calling user, identified by the user token, when that user is a member of the project",
      *     operationId="v4_internal_user.index",
+     *     security={{"api_token":{}}},
      *     @OA\Parameter(name="limit",  in="query", description="The number of search results to return",
      *          @OA\Schema(type="integer",default=100)),
      *     @OA\Parameter(name="page",  in="query", description="The current page of the results",
@@ -52,7 +55,8 @@ class UsersController extends APIController
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_index"))
-     *     )
+     *     ),
+     *     @OA\Response(response=401, description="The user token is missing or invalid")
      * )
      *
      * @return \Illuminate\Contracts\View\Factory|\Illuminate\View\View|mixed
@@ -68,6 +72,7 @@ class UsersController extends APIController
         $users_by_project = \DB::connection('dbp_users')->table('project_members')
             ->select(['user_id'])
             ->where('project_members.project_id', $project_id)
+            ->where('project_members.user_id', request()->user()->id)
             ->distinct()
             ->paginate($limit);
 
@@ -96,12 +101,15 @@ class UsersController extends APIController
      *     summary="Returns a single user",
      *     description="",
      *     operationId="v4_internal_user.show",
+     *     security={{"api_token":{}}},
      *     @OA\Parameter(name="id", in="path", description="The user ID for which to retrieve info.", required=true, @OA\Schema(ref="#/components/schemas/User/properties/id")),
      *     @OA\Response(
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_show"))
-     *     )
+     *     ),
+     *     @OA\Response(response=401, description="The user token is missing or invalid"),
+     *     @OA\Response(response=403, description="The user token does not belong to the requested user")
      * )
      *
      * @param $id
@@ -611,6 +619,7 @@ class UsersController extends APIController
      *     summary="Update an existing user",
      *     description="",
      *     operationId="v4_internal_user.update",
+     *     security={{"api_token":{}}},
      *     @OA\Parameter(name="id", in="path", description="The user ID for which to retrieve info.", required=true, @OA\Schema(ref="#/components/schemas/User/properties/id")),
      *     @OA\RequestBody(required=true, description="Information supplied for updating an existing user", @OA\MediaType(mediaType="application/json",
      *          @OA\Schema(
@@ -628,7 +637,9 @@ class UsersController extends APIController
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_index"))
-     *     )
+     *     ),
+     *     @OA\Response(response=401, description="The user token is missing or invalid"),
+     *     @OA\Response(response=403, description="The user token does not belong to the requested user")
      * )
      *
      * @param Request $request
@@ -652,8 +663,20 @@ class UsersController extends APIController
             );
         }
 
+        // Without the user's own token (grace list), email and password stay as they are
+        $on_grace = UserTokenOwner::graceScope($request) !== null;
+        if ($on_grace
+            && (($request->input('password') !== null && $request->input('password') !== '')
+                || ($request->has('email') && $request->email !== $user->email))
+        ) {
+            return $this->setStatusCode(HttpResponse::HTTP_FORBIDDEN)->replyWithError(
+                'Email and password can only be changed with the user\'s own token.'
+            );
+        }
+
         // Validate Request
-        $invalidRequest = $this->validateUser($user->email !== $request->email);
+        // On the grace list the email is absent or equal to the stored one
+        $invalidRequest = $this->validateUser($on_grace ? false : $user->email !== $request->email);
         if ($invalidRequest) {
             return $invalidRequest;
         }
@@ -712,9 +735,22 @@ class UsersController extends APIController
         }
 
         // Fetch Data
-        $user
-            ->fill($request->except(['v', 'key', 'pretty', 'project_id']))
-            ->save();
+        $user_data = $request->only([
+            'name',
+            'first_name',
+            'last_name',
+            'email',
+            'password',
+            'notes',
+            'freshchat_restore_id',
+        ]);
+        // The password is stored hashed, as on sign-up; an empty password leaves the current one.
+        if (isset($user_data['password']) && $user_data['password'] !== '') {
+            $user_data['password'] = \Hash::make($user_data['password']);
+        } else {
+            unset($user_data['password']);
+        }
+        $user->fill($user_data)->save();
 
         if (!$user->profile) {
             Profile::create(['user_id' => $user->id]);
@@ -723,8 +759,9 @@ class UsersController extends APIController
                 ->first();
         }
 
-        if ($request->profile) {
-            $user->profile->fill($request->profile);
+        if ($request->profile && is_array($request->profile)) {
+            // The profile belongs to the user of the path: its key and timestamps are not taken from the request.
+            $user->profile->fill(Arr::except($request->profile, ['user_id', 'created_at', 'updated_at']));
             if (isset($user->profile['country_id'])) {
                 $valid_country_id = Profile::IsValidCountry($user->profile['country_id']);
                 if (!$valid_country_id) {
@@ -739,6 +776,9 @@ class UsersController extends APIController
         }
 
         if ($this->api) {
+            if ($on_grace) {
+                return $this->reply(['success' => 'User updated']);
+            }
             return $this->reply(['success' => 'User updated', 'user' => $user]);
         }
         return view('dashboard.users.show', $id);
@@ -764,7 +804,8 @@ class UsersController extends APIController
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(type="string"))
-     *     )
+     *     ),
+     *     @OA\Response(response=403, description="The user_id of the request does not belong to the user token")
      * )
      *
      * @return Response
@@ -979,7 +1020,7 @@ class UsersController extends APIController
             'password' =>
                 request()->method() === 'POST'
                     ? 'required_without:social_provider_id|min:8'
-                    : ''
+                    : 'nullable|string|min:8'
         ];
 
         if ($validate_email) {
@@ -989,6 +1030,16 @@ class UsersController extends APIController
         Validator::extend('unique_social_provider', AccountValidator::class);
 
         $validator = Validator::make(request()->all(), $rules);
+
+        // The validator skips its rules for a value of only spaces, so such a password is checked here.
+        if (request()->method() !== 'POST') {
+            $validator->after(function ($validator) {
+                $password = request()->input('password');
+                if (is_string($password) && $password !== '' && trim($password) === '') {
+                    $validator->errors()->add('password', 'The password must not be only spaces.');
+                }
+            });
+        }
 
         if ($validator->fails()) {
             return $this->setStatusCode(Response::HTTP_UNPROCESSABLE_ENTITY)->replyWithError(
