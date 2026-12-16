@@ -9,6 +9,12 @@ use Symfony\Contracts\HttpClient\ResponseStreamInterface;
 
 class ArclightService
 {
+    /** Every gzip stream starts with these two bytes. JSON never does. */
+    private const GZIP_MAGIC = "\x1f\x8b";
+
+    /** Arclight has sent two layers; stop well before a malformed body could loop. */
+    private const MAX_GZIP_LAYERS = 5;
+
     protected $client;
 
     public function __construct()
@@ -49,7 +55,12 @@ class ArclightService
      */
     public function getContent(ResponseInterface $response, bool $throw = true)
     {
-        $media_component = json_decode($response->getContent($throw));
+        $body = $response->getContent($throw);
+        $media_component = self::decodeBody($body);
+
+        if ($media_component === null) {
+            self::logUnreadableBody($response->getInfo('url'), $body);
+        }
 
         if (isset($media_component->_embedded)) {
             return $media_component->_embedded;
@@ -85,6 +96,63 @@ class ArclightService
     public function stream(ResponseInterface|iterable $responses, float $timeout = null) : ResponseStreamInterface
     {
         return $this->client->stream($responses, $timeout);
+    }
+
+    /**
+     * Decode an Arclight response body.
+     *
+     * Since December 16, 2026 Arclight sends its JSON gzipped twice under a single Content-Encoding header, and
+     * with no header at all to a client that does not ask for gzip (PBI 109684). file_get_contents() does not
+     * decompress, and Symfony HttpClient decompresses once. So every gzip layer is stripped by its magic bytes,
+     * not by the header. A plain JSON body passes through unchanged, so this keeps working once Arclight is fixed.
+     *
+     * @param string|null $body
+     *
+     * @return mixed|null the decoded JSON, or null when the body is empty, not gzip it claims to be, or not JSON
+     */
+    public static function decodeBody(?string $body)
+    {
+        if ($body === null || $body === '') {
+            return null;
+        }
+
+        for ($layer = 0; $layer < self::MAX_GZIP_LAYERS && strncmp($body, self::GZIP_MAGIC, 2) === 0; $layer++) {
+            $decoded = @gzdecode($body);
+            if ($decoded === false) {
+                return null;
+            }
+            $body = $decoded;
+        }
+
+        $decoded = json_decode($body);
+
+        return json_last_error() === JSON_ERROR_NONE ? $decoded : null;
+    }
+
+    /**
+     * Write an unreadable Arclight response to the error log, without the API key.
+     *
+     * @param string|null $url
+     * @param string|false|null $body
+     */
+    public static function logUnreadableBody(?string $url, $body) : void
+    {
+        $body = is_string($body) ? $body : '';
+
+        \Log::channel('errorlog')->error([
+            'Arclight - Unreadable response',
+            'url'         => self::redactUrl((string) $url),
+            'bytes'       => strlen($body),
+            'first_bytes' => bin2hex(substr($body, 0, 4)),
+        ]);
+    }
+
+    /**
+     * Hide the apiKey query parameter of an Arclight URL.
+     */
+    public static function redactUrl(string $url) : string
+    {
+        return preg_replace('/([?&]apiKey=)[^&]*/', '$1***', $url);
     }
 
     public static function createPath(
