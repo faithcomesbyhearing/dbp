@@ -10,6 +10,7 @@ use App\Transformers\ArclightTransformer;
 use Spatie\Fractalistic\ArraySerializer;
 
 use App\Traits\ArclightConnection;
+use Exception;
 
 class ArclightController extends APIController
 {
@@ -27,7 +28,7 @@ class ArclightController extends APIController
         $iso      = substr($dam_id, 0, 3);
         $platform = checkParam('platform') ?? 'ios';
 
-        $chapters = cacheRemember('arclight', [$iso], now()->addDay(), function () use ($iso, $platform) {
+        $build_chapters = function () use ($iso, $platform) {
             $language_id = optional(LanguageCode::whereHas('language', function ($query) use ($iso) {
                 $query->where('iso', $iso);
             })->where('source', 'arclight')->select('code')->first())->code;
@@ -61,7 +62,14 @@ class ArclightController extends APIController
                 ]);
             }
             return $components;
-        });
+        };
+
+        try {
+            $chapters = cacheRemember('arclight', [$iso], now()->addDay(), $build_chapters);
+        } catch (Exception $e) {
+            $this->logArclightCacheFailure('arclight', $e);
+            $chapters = [];
+        }
 
         return $this->reply(fractal($chapters ?? [], new ArclightTransformer(), new ArraySerializer()));
     }
@@ -71,29 +79,34 @@ class ArclightController extends APIController
         $language_id  = checkParam('language_id', true);
 
         $cache_params = [$chapter_id, $language_id];
-        $stream_file  = cacheRemember(
-            'arclight_media_components',
-            $cache_params,
-            now()->addDay(),
-            function () use ($chapter_id, $language_id) {
-                $media_components = $this->fetchArclight(
-                    'media-components/' . $chapter_id . '/languages/' . $language_id,
-                    $language_id,
-                    false
-                );
+        try {
+            $stream_file  = cacheRemember(
+                'arclight_media_components',
+                $cache_params,
+                now()->addDay(),
+                function () use ($chapter_id, $language_id) {
+                    $media_components = $this->fetchArclight(
+                        'media-components/' . $chapter_id . '/languages/' . $language_id,
+                        $language_id,
+                        false
+                    );
 
-                // An unreadable response: return null so it is not cached.
-                if ($media_components === null) {
-                    return null;
+                    // An unreadable response: return null so it is not cached.
+                    if ($media_components === null) {
+                        return null;
+                    }
+
+                    if (!isset($media_components->streamingUrls)) {
+                        return [];
+                    }
+
+                    return file_get_contents($media_components->streamingUrls->m3u8[0]->url);
                 }
-
-                if (!isset($media_components->streamingUrls)) {
-                    return [];
-                }
-
-                return file_get_contents($media_components->streamingUrls->m3u8[0]->url);
-            }
-        );
+            );
+        } catch (Exception $e) {
+            $this->logArclightCacheFailure('arclight_media_components', $e);
+            $stream_file = [];
+        }
 
         return response($stream_file ?? [], HttpResponse::HTTP_OK, [
             'Content-Disposition' => 'attachment',
@@ -107,7 +120,7 @@ class ArclightController extends APIController
         $dam_id_param = checkParam('dam_id|fcbh_id');
         $cache_params =   [$iso, $dam_id_param];
         $ttl = now()->addWeek();
-        $volumes = cacheRemember('media-languages', $cache_params, $ttl, function () use ($iso, $dam_id_param) {
+        $build_volumes = function () use ($iso, $dam_id_param) {
             $response = $this->fetchArclight('media-languages');
 
             // An unreadable response is not an empty language list: return null so it is not cached.
@@ -178,7 +191,14 @@ class ArclightController extends APIController
                 ];
             }
             return $jesusFilms;
-        });
+        };
+
+        try {
+            $volumes = cacheRemember('media-languages', $cache_params, $ttl, $build_volumes);
+        } catch (Exception $e) {
+            $this->logArclightCacheFailure('media-languages', $e);
+            return [];
+        }
 
         return $volumes ?? [];
     }
