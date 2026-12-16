@@ -27,10 +27,15 @@ class VideoStreamController extends APIController
      */
     public function getLanguagesByISO(string $iso): Collection
     {
-        return cacheRemember('arclight_languages', [$iso], now()->addDay(), function () use ($iso) {
-            $languages = collect(
-                optional($this->fetchArclight('media-languages', false, false, 'iso3=' . $iso))->mediaLanguages
-            );
+        $languages = cacheRemember('arclight_languages', [$iso], now()->addDay(), function () use ($iso) {
+            $response = $this->fetchArclight('media-languages', false, false, 'iso3=' . $iso);
+
+            // An unreadable response is not an empty language list: return null so it is not cached.
+            if (!isset($response->mediaLanguages)) {
+                return null;
+            }
+
+            $languages = collect($response->mediaLanguages);
 
             $languages = $languages
                 ->where('counts.speakerCount.value', $languages->max('counts.speakerCount.value'))
@@ -40,6 +45,8 @@ class VideoStreamController extends APIController
                 });
             return $languages;
         });
+
+        return $languages ?? collect();
     }
 
     // this endpoints retrieve jesus film by bible chapter i.e (book=MAT, chapter=1), not by the arclight chapter_id
@@ -170,7 +177,7 @@ class VideoStreamController extends APIController
     ) : Array {
         $films = [];
 
-        foreach ($media_components->mediaComponents as $media_component) {
+        foreach (optional($media_components)->mediaComponents ?? [] as $media_component) {
             if (isset($verses[$media_component->mediaComponentId][$book_id_osis][$chapter])) {
                 $films[$media_component->mediaComponentId] = [
                     'component_id' => $media_component->mediaComponentId,
@@ -253,7 +260,12 @@ class VideoStreamController extends APIController
                         $parameters
                     );
 
-                    $languages_collection = collect(optional($languages)->mediaLanguages);
+                    // An unreadable response is not an empty language list: return null so it is not cached.
+                    if (!isset($languages->mediaLanguages)) {
+                        return null;
+                    }
+
+                    $languages_collection = collect($languages->mediaLanguages);
 
                     if (!$show_detail) {
                         return $languages_collection
@@ -272,7 +284,7 @@ class VideoStreamController extends APIController
                 }
             );
 
-            return $languages;
+            return $languages ?? [];
         } catch (Exception $e) {
             return [];
         }
