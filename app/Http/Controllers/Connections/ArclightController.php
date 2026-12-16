@@ -39,7 +39,12 @@ class ArclightController extends APIController
 
             $components = $this->fetchArclight('media-components/', $language_id, true);
 
-            $components = optional($components)->mediaComponents;
+            // An unreadable response is not an empty list: return null so it is not cached.
+            if (!isset($components->mediaComponents)) {
+                return null;
+            }
+
+            $components = $components->mediaComponents;
 
             if (empty($components)) {
                 return [];
@@ -58,7 +63,7 @@ class ArclightController extends APIController
             return $components;
         });
 
-        return $this->reply(fractal($chapters, new ArclightTransformer(), new ArraySerializer()));
+        return $this->reply(fractal($chapters ?? [], new ArclightTransformer(), new ArraySerializer()));
     }
 
     public function chapter($chapter_id)
@@ -77,7 +82,12 @@ class ArclightController extends APIController
                     false
                 );
 
-                if (empty($media_components) || !isset($media_components->streamingUrls)) {
+                // An unreadable response: return null so it is not cached.
+                if ($media_components === null) {
+                    return null;
+                }
+
+                if (!isset($media_components->streamingUrls)) {
                     return [];
                 }
 
@@ -85,7 +95,7 @@ class ArclightController extends APIController
             }
         );
 
-        return response($stream_file, HttpResponse::HTTP_OK, [
+        return response($stream_file ?? [], HttpResponse::HTTP_OK, [
             'Content-Disposition' => 'attachment',
             'Content-Type'        => 'application/x-mpegURL'
         ]);
@@ -96,10 +106,16 @@ class ArclightController extends APIController
         $iso    = strtolower($iso);
         $dam_id_param = checkParam('dam_id|fcbh_id');
         $cache_params =   [$iso, $dam_id_param];
-        return cacheRemember('media-languages', $cache_params, now()->addWeek(), function () use ($iso, $dam_id_param) {
-            $languages = collect(
-                optional($this->fetchArclight('media-languages'))->mediaLanguages
-            )->pluck('languageId', 'iso3')->toArray();
+        $ttl = now()->addWeek();
+        $volumes = cacheRemember('media-languages', $cache_params, $ttl, function () use ($iso, $dam_id_param) {
+            $response = $this->fetchArclight('media-languages');
+
+            // An unreadable response is not an empty language list: return null so it is not cached.
+            if (!isset($response->mediaLanguages)) {
+                return null;
+            }
+
+            $languages = collect($response->mediaLanguages)->pluck('languageId', 'iso3')->toArray();
             if ($iso) {
                 if (!isset($languages[$iso])) {
                     return [];
@@ -163,5 +179,7 @@ class ArclightController extends APIController
             }
             return $jesusFilms;
         });
+
+        return $volumes ?? [];
     }
 }
