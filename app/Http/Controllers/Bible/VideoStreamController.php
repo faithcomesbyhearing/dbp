@@ -27,24 +27,29 @@ class VideoStreamController extends APIController
      */
     public function getLanguagesByISO(string $iso): Collection
     {
-        $languages = cacheRemember('arclight_languages', [$iso], now()->addDay(), function () use ($iso) {
-            $response = $this->fetchArclight('media-languages', false, false, 'iso3=' . $iso);
+        try {
+            $languages = cacheRemember('arclight_languages', [$iso], now()->addDay(), function () use ($iso) {
+                $response = $this->fetchArclight('media-languages', false, false, 'iso3=' . $iso);
 
-            // An unreadable response is not an empty language list: return null so it is not cached.
-            if (!isset($response->mediaLanguages)) {
-                return null;
-            }
+                // An unreadable response is not an empty language list: return null so it is not cached.
+                if (!isset($response->mediaLanguages)) {
+                    return null;
+                }
 
-            $languages = collect($response->mediaLanguages);
+                $languages = collect($response->mediaLanguages);
 
-            $languages = $languages
-                ->where('counts.speakerCount.value', $languages->max('counts.speakerCount.value'))
-                ->keyBy('iso3')
-                ->map(function ($item) {
-                    return $item->languageId;
-                });
-            return $languages;
-        });
+                $languages = $languages
+                    ->where('counts.speakerCount.value', $languages->max('counts.speakerCount.value'))
+                    ->keyBy('iso3')
+                    ->map(function ($item) {
+                        return $item->languageId;
+                    });
+                return $languages;
+            });
+        } catch (Exception $e) {
+            $this->logArclightCacheFailure('arclight_languages', $e);
+            return collect();
+        }
 
         return $languages ?? collect();
     }
@@ -75,14 +80,20 @@ class VideoStreamController extends APIController
         }
 
         $arclight_id = $languages[$iso];
-        $media_languages = cacheRemember(
-            'arclight_chapters_language_tag',
-            [$arclight_id],
-            now()->addDay(),
-            function () use ($arclight_id) {
-                return $this->fetchArclight('media-languages/' . $arclight_id);
-            }
-        );
+        try {
+            $media_languages = cacheRemember(
+                'arclight_chapters_language_tag',
+                [$arclight_id],
+                now()->addDay(),
+                function () use ($arclight_id) {
+                    return $this->fetchArclight('media-languages/' . $arclight_id);
+                }
+            );
+        } catch (Exception $e) {
+            // Without the language tag the metadata falls back to English ("en" is always requested below).
+            $this->logArclightCacheFailure('arclight_chapters_language_tag', $e);
+            $media_languages = null;
+        }
         $metadata_language_tag = isset($media_languages->bcp47) ? $media_languages->bcp47 : '';
               
         $verses = $this->getIdReferences();
@@ -286,6 +297,7 @@ class VideoStreamController extends APIController
 
             return $languages ?? [];
         } catch (Exception $e) {
+            $this->logArclightRequestFailure('jesusFilmsLanguages', $e);
             return [];
         }
     }
@@ -378,6 +390,7 @@ class VideoStreamController extends APIController
                 ])
             ]);
         } catch (Exception $e) {
+            $this->logArclightRequestFailure('jesusFilmChapters', $e);
             return $this->reply([
                 'verses'                   => (object) [],
                 'meta'                     => (object) [],

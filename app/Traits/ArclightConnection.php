@@ -46,6 +46,39 @@ trait ArclightConnection
         return $results;
     }
 
+    /**
+     * Log a cacheRemember() call for Arclight data that threw.
+     *
+     * An Arclight cache callback returns null when Arclight fails, so nothing is cached. In production a request
+     * that waited on the cache lock then finds no value, and getCacheValueWithLock() throws. The callers catch it
+     * and answer as if Arclight had no data, instead of HTTP 500 (PBI 109684).
+     */
+    private function logArclightCacheFailure(string $cache_key, Exception $e) : void
+    {
+        \Log::channel('errorlog')->error([
+            'Arclight - Cache read failed',
+            'cache_key' => $cache_key,
+            'exception' => get_class($e),
+            'error'     => ArclightService::redactUrl($e->getMessage()),
+        ]);
+    }
+
+    /**
+     * Log an Arclight endpoint that caught an exception and answered with an empty result.
+     *
+     * The catch covers the whole endpoint, so the cause is not only an empty cache (see logArclightCacheFailure()):
+     * it can also be a database or routing error.
+     */
+    private function logArclightRequestFailure(string $endpoint, Exception $e) : void
+    {
+        \Log::channel('errorlog')->error([
+            'Arclight - Request failed, answered empty',
+            'endpoint'  => $endpoint,
+            'exception' => get_class($e),
+            'error'     => ArclightService::redactUrl($e->getMessage()),
+        ]);
+    }
+
     private function fetchLocal($path)
     {
         return json_decode(file_get_contents(storage_path("/data/jfm/$path")), true);
