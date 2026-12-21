@@ -491,7 +491,7 @@ Route::name('v4_internal_plans_localizations.destroy')
 
 // VERSION 4 | Accounts (bible.is private)
 Route::name('v4_internal_user_accounts.index')
-    ->middleware(['UserDataAccess', 'UserTokenOwner', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:account_read', 'UserDataAuditLog'])
     ->get('accounts', 'User\AccountsController@index');
 Route::name('v4_internal_user_accounts.store')
     ->middleware(['UserDataAccess', 'UserTokenOwner:account_link', 'UserDataAuditLog'])

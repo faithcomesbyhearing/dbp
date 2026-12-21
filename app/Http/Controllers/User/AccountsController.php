@@ -25,7 +25,8 @@ class AccountsController extends APIController
      *     operationId="v4_internal_user_accounts.index",
      *     @OA\Parameter(name="project_id", in="query", description="The Project ID", required=true,
      *          @OA\Schema(ref="#/components/schemas/Project/properties/id")),
-     *     @OA\Parameter(name="user_id", in="query", description="The User ID", required=true,
+     *     @OA\Parameter(name="user_id", in="query", description="The User ID. Without the user's api_token, only
+     *          an API key on the temporary account_read grace list (old Bible.is app) may name it.", required=true,
      *          @OA\Schema(ref="#/components/schemas/User/properties/id")),
      *     @OA\Response(
      *         response=200,
@@ -88,7 +89,8 @@ class AccountsController extends APIController
      *                      description="Only for a call without the user's api_token (API key on the account link
      *                                   grace list): the provider's token (Google ID token, Facebook access token).
      *                                   The provider must confirm it for `provider_user_id` and confirm the user's
-     *                                   email, otherwise the call returns 401."
+     *                                   email, otherwise the call returns 401. Not needed only for an API key on
+     *                                   the temporary account_link_unverified list (old Bible.is app)."
      *                  )
      *              )
      *          )
@@ -116,7 +118,7 @@ class AccountsController extends APIController
             return $user;
         }
 
-        if (UserTokenOwner::graceScope($request) !== null) {
+        if (UserTokenOwner::graceScope($request) !== null && !$this->isUnverifiedGraceLink($request, $user)) {
             $unconfirmed = $this->unconfirmedGraceLink($request, $user);
             if ($unconfirmed) {
                 return $unconfirmed;
@@ -243,6 +245,32 @@ class AccountsController extends APIController
         }
 
         return $this->reply($user->accounts->all());
+    }
+
+    /**
+     * Whether a link without the user's token (grace list) is accepted without a provider token:
+     * only when none is sent and the API key is on auth.account_link_unverified, the
+     * old Bible.is app's key, whose client never sends one. A provider token that is sent is
+     * always verified. Logged as a warning, like a social sign-in without a provider token.
+     */
+    private function isUnverifiedGraceLink(Request $request, User $user): bool
+    {
+        $provider_token = $request->input('provider_token');
+        if ($provider_token !== null && $provider_token !== '') {
+            return false;
+        }
+
+        if (!UserTokenOwner::isKeyOnList($this->key, 'auth.account_link_unverified')) {
+            return false;
+        }
+
+        Log::warning(
+            'account link without a user token and without a provider token accepted' .
+            ' (key on account_link_unverified). provider_id: ' . $request->input('provider_id') .
+            ', user_id: ' . $user->id . ', key: ' . substr((string) $this->key, 0, 8) . '...'
+        );
+
+        return true;
     }
 
     /**

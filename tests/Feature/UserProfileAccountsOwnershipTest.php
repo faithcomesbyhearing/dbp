@@ -58,6 +58,8 @@ class UserProfileAccountsOwnershipTest extends TestCase
             'auth.user_token_grace.profile_update' => '',
             'auth.user_token_grace.account_link' => '',
             'auth.user_token_grace.account_unlink' => '',
+            'auth.user_token_grace.account_read' => '',
+            'auth.account_link_unverified' => '',
         ]);
     }
 
@@ -401,6 +403,143 @@ class UserProfileAccountsOwnershipTest extends TestCase
         $this->assertNotNull($this->storedUser($this->userAId)->deleted_at, 'User A is deleted.');
         $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
         $this->assertUserNotDeleted($this->userBId);
+    }
+
+    /**
+     * The old Bible.is app's key lists a user's accounts without the user's token (12-03, item 5).
+     *
+     * @group user_ownership
+     * @test
+     */
+    public function a_key_on_the_account_read_grace_list_reads_accounts_without_a_token_for_that_call_only(): void
+    {
+        $list = ['user_id' => $this->userBId, 'project_id' => $this->projectId];
+
+        config(['auth.user_token_grace.account_read' => 'some-other-key']);
+        $this->freshCall('GET', 'v4_internal_user_accounts.index', $list)->assertStatus(401);
+
+        config(['auth.user_token_grace.account_read' => 'some-other-key, ' . $this->apiKey]);
+        $response = $this->freshCall('GET', 'v4_internal_user_accounts.index', $list);
+        $response->assertStatus(200);
+        $this->assertStringContainsString($this->userBProviderUserId, $response->getContent());
+
+        // A user token that is sent is still checked: another user's token gives 403, a bad one 401.
+        $this->freshCall('GET', 'v4_internal_user_accounts.index', $list, [], $this->userAToken)
+            ->assertStatus(403);
+        $this->freshCall('GET', 'v4_internal_user_accounts.index', $list, [], 'not-a-user-token')
+            ->assertStatus(401);
+
+        // The read grace covers no other call.
+        $account = ['user_id' => $this->userBId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+        $this->freshCall(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'by-list-key']
+        )
+            ->assertStatus(401);
+        $this->freshCall('PUT', 'v4_internal_user_accounts.update', [], $account + ['provider_user_id' => 'changed'])
+            ->assertStatus(401);
+        $this->freshCall('DELETE', 'v4_internal_user_accounts.destroy', $account)->assertStatus(401);
+        $this->assertDatabaseHas(
+            'user_accounts',
+            $account + ['provider_user_id' => $this->userBProviderUserId],
+            'dbp_users'
+        );
+
+        config(['auth.user_token_grace.account_read' => '']);
+        $this->freshCall('GET', 'v4_internal_user_accounts.index', $list)->assertStatus(401);
+    }
+
+    /**
+     * The old Bible.is app's key links an account without the user's token and without a provider
+     * token, since the app never sends one (12-03, item 5). Every other key still needs a confirmed one.
+     *
+     * @group user_ownership
+     * @test
+     */
+    public function a_key_on_the_unverified_link_list_links_without_a_user_or_provider_token(): void
+    {
+        $this->confirmProviderTokens('someone-else@example.test');
+        $account = ['user_id' => $this->userAId, 'project_id' => $this->projectId, 'provider_id' => 'test'];
+
+        // On the account link grace list only: a provider token is still needed.
+        config([
+            'auth.user_token_grace.account_link' => $this->apiKey,
+            'auth.account_link_unverified' => 'some-other-key',
+        ]);
+        $this->freshCall(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'old-app-link']
+        )
+            ->assertStatus(401);
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+
+        // On the unverified link list only: no grace without the user's token.
+        config([
+            'auth.user_token_grace.account_link' => '',
+            'auth.account_link_unverified' => $this->apiKey,
+        ]);
+        $this->freshCall(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'old-app-link']
+        )
+            ->assertStatus(401);
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+
+        // On both lists: links without a provider token.
+        config([
+            'auth.user_token_grace.account_link' => $this->apiKey,
+            'auth.account_link_unverified' => 'some-other-key, ' . $this->apiKey,
+        ]);
+        $this->freshCall(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'old-app-link']
+        )
+            ->assertStatus(200);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'old-app-link'], 'dbp_users');
+
+        // A provider token that is sent is still verified.
+        $this->freshCall('POST', 'v4_internal_user_accounts.store', [], $account + [
+            'provider_user_id' => 'old-app-link-2',
+            'provider_token' => 'not-confirmed',
+        ])->assertStatus(401);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'old-app-link'], 'dbp_users');
+
+        // Removed from the list: a provider token is needed again.
+        config(['auth.account_link_unverified' => '']);
+        $this->freshCall(
+            'POST',
+            'v4_internal_user_accounts.store',
+            [],
+            $account + ['provider_user_id' => 'old-app-link-3']
+        )
+            ->assertStatus(401);
+        $this->assertDatabaseHas('user_accounts', $account + ['provider_user_id' => 'old-app-link'], 'dbp_users');
+    }
+
+    /**
+     * An API call with a fresh controller, as in a separate request, so a status code set by
+     * one call cannot leak into the next.
+     */
+    private function freshCall(
+        string $method,
+        string $route_name,
+        array $route_params = [],
+        array $data = [],
+        ?string $user_token = null
+    ): TestResponse {
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+
+        return $this->callApi($method, $route_name, $route_params, $data, $user_token);
     }
 
     /**

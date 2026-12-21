@@ -126,11 +126,20 @@ class UserTokenOwner
 
     private function isKeyOnGraceList($api_key, string $grace_scope): bool
     {
+        return self::isKeyOnList($api_key, 'auth.user_token_grace.' . $grace_scope);
+    }
+
+    /**
+     * Whether the API key is on the comma-separated key list of the given config entry.
+     * An empty or missing list holds no key.
+     */
+    public static function isKeyOnList($api_key, string $config_key): bool
+    {
         if (!is_string($api_key) || $api_key === '') {
             return false;
         }
 
-        $keys = config('auth.user_token_grace.' . $grace_scope);
+        $keys = config($config_key);
 
         if (!is_string($keys) || trim($keys) === '') {
             return false;

@@ -102,7 +102,31 @@ return [
         'profile_update' => env('USER_TOKEN_GRACE_PROFILE_UPDATE_KEYS', ''),
         'account_link'   => env('USER_TOKEN_GRACE_ACCOUNT_LINK_KEYS', ''),
         'account_unlink' => env('USER_TOKEN_GRACE_ACCOUNT_UNLINK_KEYS', ''),
+        'account_read'   => env('USER_TOKEN_GRACE_ACCOUNT_READ_KEYS', ''),
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Unverified account link (no provider token)
+    |--------------------------------------------------------------------------
+    |
+    | API keys (comma-separated key values) whose account link without the
+    | user's token (account_link grace list) needs no provider token, because
+    | their client never sends one: only the old Bible.is app's key, until the
+    | app retires. A key must be on the account_link grace list too. A provider
+    | token that is sent is still verified. Every other key on the account_link
+    | grace list must send a provider token the provider confirms for the
+    | user's email. Empty means none.
+    |
+    | The old Bible.is app's exceptions all end together by emptying:
+    | SOCIAL_SIGNIN_MISSING_TOKEN_KEYS, USER_TOKEN_GRACE_PROFILE_UPDATE_KEYS,
+    | USER_TOKEN_GRACE_ACCOUNT_LINK_KEYS, USER_TOKEN_GRACE_ACCOUNT_UNLINK_KEYS,
+    | USER_TOKEN_GRACE_ACCOUNT_READ_KEYS and the list below (or removing the
+    | app's key from each).
+    |
+    */
+
+    'account_link_unverified' => env('USER_TOKEN_GRACE_ACCOUNT_LINK_UNVERIFIED_KEYS', ''),
 
     /*
     |--------------------------------------------------------------------------
