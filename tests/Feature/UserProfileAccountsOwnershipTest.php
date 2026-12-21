@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Services\Auth\SocialTokenVerifier;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
@@ -306,6 +307,103 @@ class UserProfileAccountsOwnershipTest extends TestCase
     }
 
     /**
+     * DELETE /users for a social account (the provider id and provider user id instead of the password).
+     * The route is protected by UserTokenOwner since #107441; these tests pin the social case (R-404).
+     *
+     * @group user_ownership
+     * @test
+     */
+    public function a_social_account_delete_without_a_user_token_is_unauthorized(): void
+    {
+        $user_b_social = ['social_provider_id' => 'test', 'social_provider_user_id' => $this->userBProviderUserId];
+
+        $calls = [
+            'without user_id' => $user_b_social,
+            'with user_id' => $user_b_social + ['user_id' => $this->userBId],
+        ];
+        foreach ($calls as $label => $data) {
+            $response = $this->deleteUser($data);
+
+            $this->assertSame(401, $response->getStatusCode(), 'Social account delete ' . $label . ' must return 401.');
+            $response->assertJson(['status_code' => 401]);
+        }
+
+        $this->assertUserNotDeleted($this->userBId);
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_social_account_delete_with_another_users_token_is_forbidden(): void
+    {
+        $user_b_social = ['social_provider_id' => 'test', 'social_provider_user_id' => $this->userBProviderUserId];
+        $forbidden = ['error' => ['message' => self::FORBIDDEN_MESSAGE, 'status_code' => 403]];
+
+        // User A's token naming user B, in the request data and in the user_id header.
+        $this->deleteUser($user_b_social + ['user_id' => $this->userBId], $this->userAToken)
+            ->assertStatus(403)
+            ->assertJson($forbidden);
+        $this->deleteUser($user_b_social, $this->userAToken, ['user_id' => (string) $this->userBId])
+            ->assertStatus(403)
+            ->assertJson($forbidden);
+
+        // User A's token with user B's social account and no user_id: the delete works only on user A,
+        // who has no such account, so nothing is deleted.
+        $this->deleteUser($user_b_social, $this->userAToken)->assertStatus(401);
+
+        $this->assertUserNotDeleted($this->userBId);
+        $this->assertUserNotDeleted($this->userAId);
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function the_grace_lists_do_not_cover_a_social_account_delete(): void
+    {
+        config([
+            'auth.user_token_grace.profile_update' => $this->apiKey,
+            'auth.user_token_grace.account_link' => $this->apiKey,
+            'auth.user_token_grace.account_unlink' => $this->apiKey,
+        ]);
+
+        $this->deleteUser([
+            'user_id' => $this->userBId,
+            'social_provider_id' => 'test',
+            'social_provider_user_id' => $this->userBProviderUserId,
+        ])
+            ->assertStatus(401)
+            ->assertJson(['status_code' => 401]);
+
+        $this->assertUserNotDeleted($this->userBId);
+    }
+
+    /**
+     * @group user_ownership
+     * @test
+     */
+    public function a_user_deletes_own_account_with_own_token_and_own_social_account(): void
+    {
+        $user_a_provider_user_id = 'ownership-test-a-provider-user';
+        DB::connection('dbp_users')->table('user_accounts')->insert([
+            'user_id' => $this->userAId,
+            'project_id' => $this->projectId,
+            'provider_id' => 'test',
+            'provider_user_id' => $user_a_provider_user_id,
+        ]);
+
+        $this->deleteUser([
+            'social_provider_id' => 'test',
+            'social_provider_user_id' => $user_a_provider_user_id,
+        ], $this->userAToken)->assertStatus(200);
+
+        $this->assertNotNull($this->storedUser($this->userAId)->deleted_at, 'User A is deleted.');
+        $this->assertDatabaseMissing('user_accounts', ['user_id' => $this->userAId], 'dbp_users');
+        $this->assertUserNotDeleted($this->userBId);
+    }
+
+    /**
      * The account calls on a user, keyed by a label for the failure message.
      *
      * @return array<string, array{0: string, 1: string, 2: array, 3: array}>
@@ -375,6 +473,46 @@ class UserProfileAccountsOwnershipTest extends TestCase
         ];
 
         return $this->callApi('PUT', 'v4_internal_user.update', ['user_id' => $user_id], $data, $user_token);
+    }
+
+    /**
+     * DELETE /users with the given data, user token and extra headers. Each call starts with a fresh
+     * controller, so a status code set by one call cannot leak into the next.
+     */
+    private function deleteUser(array $data, ?string $user_token = null, array $headers = []): TestResponse
+    {
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $route->flushController();
+        }
+
+        if ($headers === []) {
+            return $this->callApi('DELETE', 'v4_internal_user.destroy', [], $data, $user_token);
+        }
+
+        Auth::forgetGuards();
+        $url = route('v4_internal_user.destroy', ['v' => 4, 'key' => $this->apiKey]);
+        if ($user_token !== null) {
+            $headers['Authorization'] = 'Bearer ' . $user_token;
+        }
+
+        return $this->json('DELETE', $url, $data, $headers);
+    }
+
+    /**
+     * The user is not deleted, keeps its email and keeps its linked accounts.
+     */
+    private function assertUserNotDeleted(int $user_id): void
+    {
+        $user = $this->storedUser($user_id);
+        $this->assertNull($user->deleted_at, 'User ' . $user_id . ' is not deleted.');
+        $this->assertStringNotContainsString('@deleted.com', (string) $user->email);
+        if ($user_id === $this->userBId) {
+            $this->assertDatabaseHas('user_accounts', [
+                'user_id' => $this->userBId,
+                'provider_id' => 'test',
+                'provider_user_id' => $this->userBProviderUserId,
+            ], 'dbp_users');
+        }
     }
 
     private function storedUser(int $user_id): object

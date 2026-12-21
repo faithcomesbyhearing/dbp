@@ -274,36 +274,21 @@ class UsersController extends APIController
                 }
             }
 
-            $verified_email = null;
-            $email_verified_by_provider = false;
-
-            // The provider must confirm that the token was issued to our app for this provider user id.
-            if (config('social_signin.verify')) {
-                if (!$social_provider_token && config('social_signin.allow_missing_token')) {
-                    Log::warning(
-                        'social sign-in without social_provider_token accepted (allow_missing_token is on).' .
-                        ' provider_id: ' . $social_provider_id
-                    );
-                } else {
-                    $verified = app(SocialTokenVerifier::class)->verify(
-                        (string) $social_provider_id,
-                        $social_provider_token ? (string) $social_provider_token : null,
-                        (string) $social_provider_user_id
-                    );
-                    if ($verified === null) {
-                        return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
-                    }
-                    $verified_email = $verified['email'];
-                    $email_verified_by_provider = true;
-                }
+            $provider_check = $this->checkSocialProviderToken(
+                $social_provider_id,
+                $social_provider_user_id,
+                $social_provider_token
+            );
+            if ($provider_check === null) {
+                return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
             }
 
             $user = $this->loginWithSocialProvider(
                 $social_provider_id,
                 $social_provider_user_id,
                 $request,
-                $email_verified_by_provider,
-                $verified_email
+                $provider_check['confirmed'],
+                $provider_check['email']
             );
             if ($user === false) {
                 return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
@@ -604,6 +589,46 @@ class UsersController extends APIController
     }
 
     /**
+     * Checks with the provider a social sign-in (POST /login) or sign-up (POST /users), before
+     * anything is read or written for it. A token that is sent is always verified. Without a
+     * token, only the API keys on the temporary list (social_signin.missing_token_keys) pass,
+     * the old way, with no email confirmed.
+     *
+     * @return array{confirmed: bool, email: ?string}|null whether the provider confirmed the
+     *         provider user id and the email it confirmed (null when none); null when refused (401)
+     */
+    private function checkSocialProviderToken(
+        $social_provider_id,
+        $social_provider_user_id,
+        $social_provider_token
+    ): ?array {
+        if (!config('social_signin.verify')) {
+            return ['confirmed' => false, 'email' => null];
+        }
+
+        $verifier = app(SocialTokenVerifier::class);
+        if (!$social_provider_token && $verifier->allowsMissingToken($this->key)) {
+            Log::warning(
+                'social sign-in or sign-up without social_provider_token accepted (key on missing_token_keys).' .
+                ' provider_id: ' . $social_provider_id . ', key: ' . substr((string) $this->key, 0, 8) . '...' .
+                ', endpoint: ' . request()->path()
+            );
+            return ['confirmed' => false, 'email' => null];
+        }
+
+        $verified = $verifier->verify(
+            (string) $social_provider_id,
+            $social_provider_token ? (string) $social_provider_token : null,
+            (string) $social_provider_user_id
+        );
+        if ($verified === null) {
+            return null;
+        }
+
+        return ['confirmed' => true, 'email' => $verified['email']];
+    }
+
+    /**
      *
      * @OA\Post(
      *     path="/users",
@@ -620,12 +645,26 @@ class UsersController extends APIController
      *              @OA\Property(property="subscribed",              ref="#/components/schemas/ProjectMember/properties/subscribed"),
      *              @OA\Property(property="social_provider_id",      ref="#/components/schemas/Account/properties/provider_id"),
      *              @OA\Property(property="social_provider_user_id", ref="#/components/schemas/Account/properties/provider_user_id"),
+     *              @OA\Property(
+     *                  property="social_provider_token",
+     *                  type="string",
+     *                  description="Required for a social sign-up, as for POST /login: the token the provider gave
+     *                               the app. The API checks with the provider that it was issued to this app for
+     *                               `social_provider_user_id`; a missing or unconfirmed token returns 401 and no
+     *                               user is created. Only the email the provider confirms is stored.",
+     *                  example="eyJhbGciOiJSUzI1NiIsImtpZCI6Ii4uLiJ9..."
+     *              ),
      *          )
      *     )),
      *     @OA\Response(
      *         response=200,
      *         description="successful operation",
      *         @OA\MediaType(mediaType="application/json", @OA\Schema(ref="#/components/schemas/v4_internal_user_index"))
+     *     ),
+     *     @OA\Response(
+     *         response=401,
+     *         description="Social sign-up: `social_provider_token` is missing or the provider does not confirm it.
+     *                      No user is created"
      *     )
      * )
      *
@@ -640,8 +679,42 @@ class UsersController extends APIController
             return $invalid;
         }
 
+        // A social sign-up is checked with the provider, as a social sign-in is, before the user is created.
+        $email = $request->email;
+        if ($request->social_provider_id) {
+            $social_provider_id = checkParam('social_provider_id');
+            $social_provider_user_id = checkParam('social_provider_user_id');
+            $social_provider_token = checkParam('social_provider_token');
+
+            foreach ([$social_provider_id, $social_provider_user_id, $social_provider_token] as $value) {
+                if ($value !== null && !is_scalar($value)) {
+                    return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+                }
+            }
+
+            $provider_check = $this->checkSocialProviderToken(
+                $social_provider_id,
+                $social_provider_user_id,
+                $social_provider_token
+            );
+            if ($provider_check === null) {
+                return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+            }
+
+            // Only the email the provider confirms is stored. The validator checked the request email,
+            // so a confirmed email that another user already has is refused the same way.
+            if ($provider_check['confirmed']) {
+                $email = $provider_check['email'];
+                if ($email !== null && User::where('email', $email)->exists()) {
+                    return $this->setStatusCode(Response::HTTP_UNPROCESSABLE_ENTITY)->replyWithError(
+                        ['email' => [trans('validation.unique', ['attribute' => 'email'])]]
+                    );
+                }
+            }
+        }
+
         $user = User::create([
-            'email' => $request->email,
+            'email' => $email,
             'name' => $request->name,
             'first_name' => $request->first_name,
             'last_name' => $request->last_name,

@@ -274,24 +274,29 @@ class SignInLimitsTest extends TestCase
         $this->assertSame(429, $this->signIn($unknown_email, 'any-password', '10.50.0.2')->getStatusCode());
     }
 
-    /** @test */
-    public function failed_v2_sign_ins_lock_the_account_too()
+    /**
+     * Since #98969 the v2 sign-in (POST /users/login) returns 410 Gone before it reaches the
+     * controller, so it cannot be used to guess a password around the v4 limit.
+     *
+     * @test
+     */
+    public function the_v2_sign_in_is_gone_and_cannot_be_used_around_the_limit()
     {
         $this->limiterKeys[] = $this->signInKey($this->userAEmail);
         config(['services.bibleIs.key' => 'signin-limit-test-key', 'services.bibleIs.secret' => 'signin-limit-test-secret']);
         $hash = md5(date('m/d/Y') . 'signin-limit-test-key' . 'signin-limit-test-secret');
 
-        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS; $attempt++) {
+        // More attempts than the limit, with a valid hash: each one is 410, the right password too.
+        for ($attempt = 1; $attempt <= self::MAX_FAILED_SIGNINS + 1; $attempt++) {
             $response = $this->signInV2($this->userAEmail, 'wrong-password', $hash, '10.60.0.' . $attempt);
-            $this->assertNotSame(429, $response->getStatusCode(), 'Failed v2 sign-in ' . $attempt . ' is not limited yet.');
+            $this->assertSame(410, $response->getStatusCode(), 'v2 sign-in ' . $attempt . ' returns 410.');
         }
-
         $response = $this->signInV2($this->userAEmail, self::USER_A_PASSWORD, $hash, '10.60.1.1');
-        $this->assertSame(429, $response->getStatusCode());
-        $this->assertNotEmpty($response->headers->get('Retry-After'));
+        $this->assertSame(410, $response->getStatusCode());
+        $this->assertNull($response->json('id'), 'The v2 sign-in gives no user data.');
 
-        // The v4 sign-in shares the same count.
-        $this->assertSame(429, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.60.1.2')->getStatusCode());
+        // The v4 sign-in is the one that counts: v2 calls left no failed attempts behind.
+        $this->assertSame(200, $this->signIn($this->userAEmail, self::USER_A_PASSWORD, '10.60.1.2')->getStatusCode());
     }
 
     /** @test */

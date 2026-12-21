@@ -263,6 +263,20 @@ class SocialTokenVerifier
         return is_array($header) ? $header : [];
     }
 
+    /**
+     * Whether a social sign-in without a provider token is accepted from this API key: only keys
+     * on the temporary list (social_signin.missing_token_keys) whose clients do not send the token
+     * yet. A token that is sent is verified whatever the key.
+     */
+    public function allowsMissingToken($api_key): bool
+    {
+        if (!is_string($api_key) || trim($api_key) === '') {
+            return false;
+        }
+
+        return in_array(trim($api_key), $this->configuredList('social_signin.missing_token_keys'), true);
+    }
+
     private function http()
     {
         return Http::timeout(max(1, (int) config('social_signin.http_timeout_seconds', 5)))->acceptJson();
