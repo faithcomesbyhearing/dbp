@@ -377,13 +377,16 @@ Route::name('v4_internal_playlists.translate')
     ->middleware(['APIToken:check', 'AccessControl'])
     ->get('playlists/{playlist_id}/translate', 'Playlist\PlaylistsController@translate');
 Route::name('v4_internal_playlists.hls')
+    ->middleware('APIToken')
     ->get('playlists/{playlist_id}/hls', 'Playlist\PlaylistsController@hls');
 Route::name('v4_internal_playlists_item.hls')
+    ->middleware('APIToken')
     ->get(
         'playlists/{fileset_id}-{book_id}-{chapter}-{verse_start}-{verse_end}/item-hls',
         'Playlist\PlaylistsController@itemHls'
     );
 Route::name('v4_internal_playlists_item.hls')
+    ->middleware('APIToken')
     ->get('playlists/{playlist_item_id}/item-hls', 'Playlist\PlaylistsController@itemHls');
 Route::name('v4_internal_playlists.draft')
     ->middleware('APIToken:check')
@@ -488,20 +491,20 @@ Route::name('v4_internal_plans_localizations.destroy')
 
 // VERSION 4 | Accounts (bible.is private)
 Route::name('v4_internal_user_accounts.index')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:account_read', 'UserDataAuditLog'])
     ->get('accounts', 'User\AccountsController@index');
 Route::name('v4_internal_user_accounts.store')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:account_link', 'UserDataAuditLog'])
     ->post('accounts', 'User\AccountsController@store');
 Route::name('v4_internal_user_accounts.update')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner', 'UserDataAuditLog'])
     ->put('accounts', 'User\AccountsController@update');
 Route::name('v4_internal_user_accounts.destroy')
-    ->middleware(['UserDataAccess', 'UserDataAuditLog'])
+    ->middleware(['UserDataAccess', 'UserTokenOwner:account_unlink', 'UserDataAuditLog'])
     ->delete('accounts', 'User\AccountsController@destroy');
 
 // VERSION 4 | Annotations with api_token (bible.is private)
-Route::middleware('APIToken')->group(function () {
+Route::middleware(['APIToken', 'UserTokenOwner'])->group(function () {
     Route::name('v4_internal_notes.index')->get(
         'users/{user_id}/notes',
         'User\NotesController@index'

@@ -601,7 +601,8 @@ class PlansController extends APIController
 
         $plan = $this->getPlan((int) $plan_id, $user);
 
-        if (!$plan) {
+        // A draft is private to its owner: anyone else gets the same answer as for a plan that does not exist.
+        if (!$plan || !$plan->isVisibleTo(!empty($user) ? (int) $user->id : null)) {
             return $this->setStatusCode(404)->replyWithError('Plan Not Found');
         }
 
@@ -753,7 +754,9 @@ class PlansController extends APIController
             $days_ids = [];
             if (!$delete_days) {
                 $days_ids = explode(',', $days);
-                PlanDay::setNewOrder($days_ids);
+                // Only this plan's days are reordered, in the order sent; ids of other plans' days are ignored.
+                $own_days_ids = PlanDay::where('plan_id', $plan->id)->whereIn('id', $days_ids)->pluck('id')->all();
+                PlanDay::setNewOrder(array_values(array_intersect(array_map('trim', $days_ids), $own_days_ids)));
             }
             $deleted_days = PlanDay::whereNotIn('id', $days_ids)->where('plan_id', $plan->id);
             $playlists_ids = $deleted_days->pluck('playlist_id')->unique();
@@ -861,7 +864,8 @@ class PlansController extends APIController
 
         $plan = Plan::where('id', (int) $plan_id)->first();
 
-        if (!$plan) {
+        // A draft is private to its owner: anyone else gets the same answer as for a plan that does not exist.
+        if (!$plan || !$plan->isVisibleTo((int) $user->id)) {
             return $this->setStatusCode(404)->replyWithError('Plan Not Found');
         }
 
@@ -1047,8 +1051,8 @@ class PlansController extends APIController
         $plan = Plan::where('id', (int) $plan_id)->first();
 
         // Unlike save(), a draft is not refused: its creator can turn a published plan back into a draft after others
-        // saved it, and Plan Details and library search still show it to them, so they must be able to unsave it.
-        // Removing a record is safe for a draft; only creating one is not.
+        // saved it. Plan Details then returns 404 to them, but their saved record stays, so they must still be able
+        // to unsave it. Removing a record is safe for a draft; only creating one is not.
         if (!$plan) {
             return $this->setStatusCode(404)->replyWithError('Plan Not Found');
         }
@@ -1329,12 +1333,13 @@ class PlansController extends APIController
             return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('Plan Not Found');
         }
 
-        $user_plan = UserPlan::where('plan_id', $plan->id)->where('user_id', $user->id)->first();
-
-        if (!$user_plan) {
-            return $this->setStatusCode(SymfonyResponse::HTTP_NOT_FOUND)->replyWithError('User Plan Not Found');
+        // Days and their playlists are shared by everyone who saved the plan: only the owner may delete them.
+        if ((int) $plan->user_id !== (int) $user->id) {
+            return $this
+                ->setStatusCode(SymfonyResponse::HTTP_FORBIDDEN)
+                ->replyWithError("Only the plan's owner can delete its days.");
         }
-        
+
         $days = checkParam('days', true);
         $days_ids = explode(',', $days);
 
@@ -2004,7 +2009,8 @@ class PlansController extends APIController
 
         $plan = $this->plan_service->getPlanById((int) $plan_id);
 
-        if (!$plan) {
+        // A draft is private to its owner: anyone else gets the same answer as for a plan that does not exist.
+        if (!$plan || !$plan->isVisibleTo(!empty($user) ? (int) $user->id : null)) {
             return $this->setStatusCode(404)->replyWithError('Plan Not Found');
         }
 
