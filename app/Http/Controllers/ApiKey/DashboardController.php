@@ -151,7 +151,7 @@ class DashboardController extends APIController
         ];
 
         $validator = $this->validateApiKeyRequest($rules);
-        if ($validator) {
+        if ($validator === true) {
             $key_request_id = checkParam('key_request_id');
             $key_state = checkParam('state');
 
@@ -161,6 +161,9 @@ class DashboardController extends APIController
 
             return $key_request;
         }
+
+        // Return the response of a failed check.
+        return $validator;
     }
 
     public function approveApiKey()
@@ -171,7 +174,7 @@ class DashboardController extends APIController
         ];
 
         $validator = $this->validateApiKeyRequest($rules);
-        if ($validator) {
+        if ($validator === true) {
             $key_request_id = checkParam('key_request_id');
             $description = checkParam('description');
             $email = checkParam('email');
@@ -209,6 +212,9 @@ class DashboardController extends APIController
 
             return $created_key;
         }
+
+        // Return the response of a failed check.
+        return $validator;
     }
 
     public function deleteApiKey()
@@ -219,7 +225,7 @@ class DashboardController extends APIController
         ];
 
         $validator = $this->validateApiKeyRequest($rules);
-        if ($validator) {
+        if ($validator === true) {
             $key_request_id = checkParam('key_request_id');
             $key = checkParam('key');
 
@@ -238,6 +244,9 @@ class DashboardController extends APIController
             AccessGroupKey::where('key_id', $target_key->id)->delete();
             return $target_key->delete();
         }
+
+        // Return the response of a failed check.
+        return $validator;
     }
 
     public function replyWithError($message, $action = null)
