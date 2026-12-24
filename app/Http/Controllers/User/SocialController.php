@@ -10,6 +10,7 @@ use App\Models\User\ProjectOauthProvider;
 use App\Models\User\Account;
 use App\Models\User\User;
 use App\Rules\NoLineBreaks;
+use Illuminate\Support\MessageBag;
 
 use Laravel\Socialite\Two\BitbucketProvider;
 use Laravel\Socialite\Two\FacebookProvider;
@@ -58,7 +59,7 @@ class SocialController extends APIController
         // The provider's email is stored as-is on a new user, so one with a line break is refused (CVE-2026-45067).
         if (NoLineBreaks::hasLineBreak($providerUser->getEmail())) {
             return $this->setStatusCode(422)->replyWithError(
-                ['email' => ['The email must not contain line breaks.']]
+                new MessageBag(['email' => ['The email must not contain line breaks.']])
             );
         }
 

@@ -28,6 +28,7 @@ use Mail;
 use Illuminate\Support\Facades\Validator;
 use App\Validators\AccountValidator;
 use App\Rules\NoLineBreaks;
+use Illuminate\Support\MessageBag;
 use Illuminate\Support\Facades\Auth;
 
 use League\Fractal\Pagination\IlluminatePaginatorAdapter;
@@ -252,7 +253,7 @@ class UsersController extends APIController
         // is refused before anything is created or linked (CVE-2026-45067).
         if ($social_provider_id && NoLineBreaks::hasLineBreak($request->email)) {
             return $this->setStatusCode(HttpResponse::HTTP_UNPROCESSABLE_ENTITY)->replyWithError(
-                ['email' => ['The email must not contain line breaks.']]
+                new MessageBag(['email' => ['The email must not contain line breaks.']])
             );
         }
 

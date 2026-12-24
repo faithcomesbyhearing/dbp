@@ -28,6 +28,9 @@ class AccountEmailLineBreaksTest extends TestCase
     {
         parent::setUp();
 
+        // Set the marker before any fixture or skip, so tearDown can still clean up marked users.
+        $this->marker = 'line-break-test-' . Str::lower(Str::random(12));
+
         $this->createUserOwnershipFixtures();
 
         // Profile update needs the key owner in the project with a developer role id (2, 3 or 4).
@@ -49,7 +52,6 @@ class AccountEmailLineBreaksTest extends TestCase
         config(['auth.user_token_grace.profile_update' => '']);
 
         Mail::fake();
-        $this->marker = 'line-break-test-' . Str::lower(Str::random(12));
     }
 
     protected function tearDown(): void
@@ -317,6 +319,8 @@ class AccountEmailLineBreaksTest extends TestCase
         $role_user_id = DB::connection('dbp_users')->table('role_user')->insertGetId([
             'role_id' => $this->roleIdForSlug('admin'),
             'user_id' => $admin_id,
+            // organization_id is NOT NULL and ignored by the admin check; 9 as in the DB request.
+            'organization_id' => 9,
         ]);
         $this->recordCreatedRow('dbp_users', 'role_user', $role_user_id);
 
