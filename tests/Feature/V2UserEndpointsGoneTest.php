@@ -38,4 +38,29 @@ class V2UserEndpointsGoneTest extends TestCase
             $this->assertStringNotContainsString('"password"', $body);
         }
     }
+
+    /**
+     * 109978: OPTIONS on the v2 user lookup and login returns 410 and carries no user data.
+     *
+     * @group V2
+     * @test
+     */
+    public function userLookupAndLoginOptionsReturnNoUserData()
+    {
+        $calls = [
+            ['OPTIONS', '/users/user', ['v' => 2, 'id' => 1123, 'key' => 'test-key']],
+            ['OPTIONS', '/users/login', ['v' => 2, 'email' => 'a@example.com', 'password' => 'secret-value']],
+        ];
+
+        foreach ($calls as [$method, $uri, $query]) {
+            $response = $this->call($method, $uri, $query);
+            $response->assertStatus(410);
+
+            $body = $response->getContent();
+            $this->assertStringNotContainsString('secret-value', $body);
+            $this->assertStringNotContainsString('confirmation_code', $body);
+            $this->assertStringNotContainsString('"password"', $body);
+            $this->assertStringNotContainsString('user_data', $body);
+        }
+    }
 }
