@@ -5,6 +5,7 @@ namespace App\Http\Controllers\ApiKey;
 use App\Http\Controllers\APIController;
 use App\Mail\EmailKeyRequest;
 use App\Models\User\User;
+use App\Rules\NoLineBreaks;
 use App\Models\User\Key;
 use App\Models\User\KeyRequest;
 use App\Models\User\AccessGroupKey;
@@ -151,7 +152,7 @@ class DashboardController extends APIController
         ];
 
         $validator = $this->validateApiKeyRequest($rules);
-        if ($validator) {
+        if ($validator === true) {
             $key_request_id = checkParam('key_request_id');
             $key_state = checkParam('state');
 
@@ -161,17 +162,21 @@ class DashboardController extends APIController
 
             return $key_request;
         }
+
+        // Return the response of a failed check.
+        return $validator;
     }
 
     public function approveApiKey()
     {
+        // The email is stored on the user created below, so one with a line break is refused (CVE-2026-45067).
         $rules = [
             'key_request_id' => 'required',
-            'email' => 'required|email'
+            'email' => ['required', 'email', new NoLineBreaks()]
         ];
 
         $validator = $this->validateApiKeyRequest($rules);
-        if ($validator) {
+        if ($validator === true) {
             $key_request_id = checkParam('key_request_id');
             $description = checkParam('description');
             $email = checkParam('email');
@@ -209,6 +214,9 @@ class DashboardController extends APIController
 
             return $created_key;
         }
+
+        // Return the response of a failed check.
+        return $validator;
     }
 
     public function deleteApiKey()
@@ -219,7 +227,7 @@ class DashboardController extends APIController
         ];
 
         $validator = $this->validateApiKeyRequest($rules);
-        if ($validator) {
+        if ($validator === true) {
             $key_request_id = checkParam('key_request_id');
             $key = checkParam('key');
 
@@ -238,6 +246,9 @@ class DashboardController extends APIController
             AccessGroupKey::where('key_id', $target_key->id)->delete();
             return $target_key->delete();
         }
+
+        // Return the response of a failed check.
+        return $validator;
     }
 
     public function replyWithError($message, $action = null)

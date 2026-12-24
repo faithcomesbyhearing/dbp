@@ -27,6 +27,8 @@ use Log;
 use Mail;
 use Illuminate\Support\Facades\Validator;
 use App\Validators\AccountValidator;
+use App\Rules\NoLineBreaks;
+use Illuminate\Support\MessageBag;
 use Illuminate\Support\Facades\Auth;
 
 use League\Fractal\Pagination\IlluminatePaginatorAdapter;
@@ -244,6 +246,14 @@ class UsersController extends APIController
         if ($project_id && !Project::where('id', $project_id)->exists()) {
             return $this->setStatusCode(404)->replyWithError(
                 trans('api.projects_404')
+            );
+        }
+
+        // A social sign-in can create the user with the request email, so an email with a line break
+        // is refused before anything is created or linked (CVE-2026-45067).
+        if ($social_provider_id && NoLineBreaks::hasLineBreak($request->email)) {
+            return $this->setStatusCode(HttpResponse::HTTP_UNPROCESSABLE_ENTITY)->replyWithError(
+                new MessageBag(['email' => ['The email must not contain line breaks.']])
             );
         }
 
@@ -1023,8 +1033,14 @@ class UsersController extends APIController
                     : 'nullable|string|min:8'
         ];
 
+        // An email with a line break is refused even when it is not checked otherwise (CVE-2026-45067).
+        $rules['email'] = [new NoLineBreaks()];
         if ($validate_email) {
-            $rules['email'] = 'required_without:social_provider_user_id|unique:dbp_users.users,email';
+            $rules['email'] = [
+                'required_without:social_provider_user_id',
+                'unique:dbp_users.users,email',
+                new NoLineBreaks(),
+            ];
         }
 
         Validator::extend('unique_social_provider', AccountValidator::class);

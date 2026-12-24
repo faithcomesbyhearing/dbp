@@ -9,6 +9,8 @@ use App\Http\Controllers\APIController;
 use App\Models\User\ProjectOauthProvider;
 use App\Models\User\Account;
 use App\Models\User\User;
+use App\Rules\NoLineBreaks;
+use Illuminate\Support\MessageBag;
 
 use Laravel\Socialite\Two\BitbucketProvider;
 use Laravel\Socialite\Two\FacebookProvider;
@@ -53,7 +55,15 @@ class SocialController extends APIController
             return $this->setStatusCode(404)->replyWithError('Socialite Provider not found');
         }
 
-        $user = $this->createOrGetUser($oAuthDriver->user(), $provider, $project_id);
+        $providerUser = $oAuthDriver->user();
+        // The provider's email is stored as-is on a new user, so one with a line break is refused (CVE-2026-45067).
+        if (NoLineBreaks::hasLineBreak($providerUser->getEmail())) {
+            return $this->setStatusCode(422)->replyWithError(
+                new MessageBag(['email' => ['The email must not contain line breaks.']])
+            );
+        }
+
+        $user = $this->createOrGetUser($providerUser, $provider, $project_id);
         return redirect($driver->redirect_url.'?code='.base64_encode("$user->id,$user->email,$user->first_name $user->last_name"), 302);
     }
 
