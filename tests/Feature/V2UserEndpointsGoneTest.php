@@ -40,7 +40,7 @@ class V2UserEndpointsGoneTest extends TestCase
     }
 
     /**
-     * 109978: OPTIONS on the v2 user lookup and login carries no user data.
+     * 109978: OPTIONS on the v2 user lookup and login returns 410 and carries no user data.
      *
      * @group V2
      * @test
@@ -53,7 +53,10 @@ class V2UserEndpointsGoneTest extends TestCase
         ];
 
         foreach ($calls as [$method, $uri, $query]) {
-            $body = $this->call($method, $uri, $query)->getContent();
+            $response = $this->call($method, $uri, $query);
+            $response->assertStatus(410);
+
+            $body = $response->getContent();
             $this->assertStringNotContainsString('secret-value', $body);
             $this->assertStringNotContainsString('confirmation_code', $body);
             $this->assertStringNotContainsString('"password"', $body);

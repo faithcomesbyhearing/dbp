@@ -8,6 +8,15 @@ use \Illuminate\Http\Request;
 class Cors
 {
     /**
+     * 109978: v2 paths switched off by 98969. OPTIONS on them goes on to the
+     * route, which returns 410 Gone, as every other method there does.
+     */
+    private const V2_GONE_PATHS = [
+        'users/login',
+        'users/user',
+    ];
+
+    /**
      * Handle an incoming request.
      *
      * @param  Request $request
@@ -16,7 +25,7 @@ class Cors
      */
     public function handle(Request $request, Closure $next)
     {
-        if ($request->getMethod() === 'OPTIONS') {
+        if ($request->getMethod() === 'OPTIONS' && !$request->is(...self::V2_GONE_PATHS)) {
             return response(['OK'], 204)->withHeaders([
                 'Access-Control-Allow-Origin'      => '*',
                 'Access-Control-Allow-Methods'     => 'GET, POST, PUT, OPTIONS, DELETE',
