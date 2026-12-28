@@ -310,7 +310,7 @@ class UserProfileAccountsOwnershipTest extends TestCase
 
     /**
      * DELETE /users for a social account (the provider id and provider user id instead of the password).
-     * The route is protected by UserTokenOwner since #107441; these tests pin the social case (R-404).
+     * The route is protected by UserTokenOwner since #107441; these tests pin the social case.
      *
      * @group user_ownership
      * @test
