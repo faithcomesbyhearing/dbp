@@ -48,7 +48,6 @@ class SocialSignInVerificationTest extends TestCase
         $this->createUserOwnershipFixtures();
 
         config([
-            'social_signin.verify' => true,
             'social_signin.missing_token_keys' => '',
             'social_signin.google.client_ids' => 'other-client.apps.googleusercontent.com, ' . self::GOOGLE_CLIENT_ID,
             'social_signin.apple.client_ids' => self::APPLE_CLIENT_ID,
@@ -386,6 +385,59 @@ class SocialSignInVerificationTest extends TestCase
     }
 
     /** @test */
+    public function a_first_facebook_limited_login_sign_in_finds_the_existing_email_user()
+    {
+        $this->fakeProviders();
+        $sub = (string) random_int(100000000000, 999999999999);
+        $users_before = $this->countRows('users');
+
+        $response = $this->socialSignIn('facebook', $sub, $this->facebookLimitedToken($sub, ['email' => $this->userBEmail]));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userBId, (int) $response->json('id'), 'The email in the token counts as confirmed.');
+        $this->assertSame($this->userBId, (int) $this->accountUser('facebook', $sub)->id, 'The Facebook account is linked.');
+        $this->assertSame($users_before, $this->countRows('users'), 'No second account is created.');
+    }
+
+    /** @test */
+    public function a_facebook_limited_login_sign_up_stores_the_email()
+    {
+        $this->fakeProviders();
+        $sub = (string) random_int(100000000000, 999999999999);
+        $email = $this->newEmail();
+
+        $response = $this->socialSignUp('facebook', $sub, $this->facebookLimitedToken($sub, ['email' => $email]));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($email, $this->accountUser('facebook', $sub)->email);
+    }
+
+    /** @test */
+    public function only_facebook_counts_an_email_without_email_verified_as_confirmed()
+    {
+        $this->fakeProviders();
+
+        // A Limited Login token that says the email is not confirmed.
+        $sub = (string) random_int(100000000000, 999999999999);
+        $email = $this->newEmail();
+        $response = $this->socialSignUp('facebook', $sub, $this->facebookLimitedToken($sub, [
+            'email' => $email,
+            'email_verified' => false,
+        ]));
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNull($this->accountUser('facebook', $sub)->email);
+
+        // Google and Apple without email_verified: not confirmed.
+        foreach (['google' => fn ($s, $c) => $this->googleToken($s, $c), 'apple' => fn ($s, $c) => $this->appleToken($s, $c)] as $provider => $token) {
+            $sub = $provider . '-no-claim-' . Str::lower(Str::random(16));
+            $email = $this->newEmail();
+            $response = $this->socialSignUp($provider, $sub, $token($sub, ['email' => $email]));
+            $this->assertSame(200, $response->getStatusCode(), $provider);
+            $this->assertNull($this->accountUser($provider, $sub)->email, $provider . ': the email is not stored.');
+        }
+    }
+
+    /** @test */
     public function providers_without_configuration_or_support_are_rejected()
     {
         $this->fakeProviders();
@@ -413,23 +465,31 @@ class SocialSignInVerificationTest extends TestCase
     }
 
     /** @test */
-    public function with_verification_off_social_sign_in_works_as_before()
+    public function the_token_check_has_no_off_switch()
     {
-        Http::preventStrayRequests();
-        Http::fake();
+        $this->fakeProviders();
+        [$other_private_key] = $this->makeKeyPair(self::KEY_ID);
+        // A value left over from the removed SOCIAL_SIGNIN_VERIFY setting changes nothing.
         config(['social_signin.verify' => false]);
 
+        // Without a token, from a key not on the list.
+        config(['social_signin.missing_token_keys' => 'other-listed-key']);
         $response = $this->socialSignIn('google', $this->googleSub, null);
-        $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame($this->userAId, (int) $response->json('id'));
+        $this->assertSame(401, $response->getStatusCode(), 'No token from an unlisted key is refused.');
+        $this->assertNull($response->json('api_token'));
 
-        // The old email fallback is back too (this is what verification closes).
-        $new_sub = 'google-legacy-' . Str::lower(Str::random(16));
-        $response = $this->socialSignIn('google', $new_sub, null, ['email' => $this->userBEmail]);
-        $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame($this->userBId, (int) $response->json('id'));
+        $response = $this->socialSignIn('google', 'google-new-' . Str::lower(Str::random(16)), null, ['email' => $this->userBEmail]);
+        $this->assertSame(401, $response->getStatusCode(), 'No token with an existing email from an unlisted key is refused.');
+        $this->assertNull($response->json('api_token'));
 
-        Http::assertNothingSent();
+        // A bad token, from a key not on the list and from a key on it.
+        $bad_token = $this->googleToken($this->googleSub, [], $other_private_key);
+        foreach (['other-listed-key' => 'an unlisted key', $this->apiKey => 'a listed key'] as $keys => $caller) {
+            config(['social_signin.missing_token_keys' => $keys]);
+            $response = $this->socialSignIn('google', $this->googleSub, $bad_token);
+            $this->assertSame(401, $response->getStatusCode(), 'A bad token from ' . $caller . ' is refused.');
+            $this->assertNull($response->json('api_token'));
+        }
     }
 
     /** @test */
@@ -555,13 +615,14 @@ class SocialSignInVerificationTest extends TestCase
         $this->assertSame($users_before, $this->countRows('users'));
         $this->assertNull($this->accountUser('google', $refused_sub));
 
-        // On the list: the old way, with the request email.
+        // On the list: the user is created, without the request email, which nobody confirmed.
         config(['social_signin.missing_token_keys' => $this->apiKey]);
         $listed_sub = 'google-signup-' . Str::lower(Str::random(16));
         $email = $this->newEmail();
         $response = $this->socialSignUp('google', $listed_sub, null, ['email' => $email]);
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame($email, $this->accountUser('google', $listed_sub)->email);
+        $this->assertNull($this->accountUser('google', $listed_sub)->email);
+        $this->assertFalse(DB::connection('dbp_users')->table('users')->where('email', $email)->exists());
 
         // A token that is sent is still verified from a listed key.
         [$other_private_key] = $this->makeKeyPair(self::KEY_ID);
@@ -586,6 +647,116 @@ class SocialSignInVerificationTest extends TestCase
         $this->assertSame(422, $response->getStatusCode());
         $this->assertSame($users_before, $this->countRows('users'), 'No second user with that email is created.');
         $this->assertNull($this->accountUser('google', $sub), 'The Google account is not linked.');
+    }
+
+    /** @test */
+    public function a_social_sign_up_verifies_and_stores_the_same_provider_values()
+    {
+        $this->fakeProviders();
+        $header_sub = 'google-signup-header-' . Str::lower(Str::random(16));
+        $body_sub = 'google-signup-body-' . Str::lower(Str::random(16));
+        $token = $this->googleToken($header_sub);
+
+        $users_before = $this->countRows('users');
+        $accounts_before = $this->countRows('user_accounts');
+
+        $response = $this->socialSignUp('google', $body_sub, $token, ['email' => $this->newEmail()], [
+            'social_provider_id' => 'google',
+            'social_provider_user_id' => $header_sub,
+            'social_provider_token' => $token,
+        ]);
+
+        $this->assertSame(401, $response->getStatusCode(), 'The body values are the ones verified.');
+        $this->assertSame(trans('auth.failed'), $response->json('error.message'));
+        $this->assertSame($users_before, $this->countRows('users'), 'No user is created.');
+        $this->assertSame($accounts_before, $this->countRows('user_accounts'), 'No account is linked.');
+        $this->assertNull($this->accountUser('google', $body_sub));
+        $this->assertNull($this->accountUser('google', $header_sub));
+    }
+
+    /** @test */
+    public function without_a_token_a_request_email_never_finds_links_or_duplicates_an_account_on_sign_in()
+    {
+        $this->fakeProviders();
+        config(['social_signin.missing_token_keys' => $this->apiKey]);
+        $not_linked = trans('auth.social_account_not_linked');
+
+        // An existing user's email, with autocreate on (the default) and off.
+        foreach (['autocreate on' => [], 'autocreate off' => ['autocreate' => 'false']] as $case => $extra) {
+            $sub = 'google-tokenless-' . Str::lower(Str::random(16));
+            $users_before = $this->countRows('users');
+            $accounts_before = $this->countRows('user_accounts');
+
+            $response = $this->socialSignIn('google', $sub, null, array_merge(['email' => $this->userBEmail], $extra));
+
+            $this->assertSame(401, $response->getStatusCode(), $case . ': the existing user is not found by the email.');
+            $this->assertSame($not_linked, $response->json('error.message'), $case . ': the message says what to do.');
+            $this->assertNull($response->json('api_token'));
+            $this->assertSame($users_before, $this->countRows('users'), $case . ': no second account is created.');
+            $this->assertSame($accounts_before, $this->countRows('user_accounts'), $case . ': nothing is linked.');
+            $this->assertNull($this->accountUser('google', $sub));
+        }
+
+        // An email nobody has: the new account is created without it.
+        $sub = 'google-tokenless-' . Str::lower(Str::random(16));
+        $email = $this->newEmail();
+        $response = $this->socialSignIn('google', $sub, null, ['email' => $email]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertNull($response->json('email'));
+        $this->assertNull($this->accountUser('google', $sub)->email);
+        $this->assertFalse(DB::connection('dbp_users')->table('users')->where('email', $email)->exists());
+
+        // The same with autocreate off: no account, so the app offers to sign up.
+        $sub = 'google-tokenless-' . Str::lower(Str::random(16));
+        $response = $this->socialSignIn('google', $sub, null, ['email' => $this->newEmail(), 'autocreate' => 'false']);
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame(trans('auth.social_account_not_found', ['provider' => 'Google']), $response->json('error.message'));
+
+        // A linked account still signs in without a token; the request email changes nothing.
+        $response = $this->socialSignIn('google', $this->googleSub, null, ['email' => $this->userBEmail]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userAId, (int) $response->json('id'));
+    }
+
+    /** @test */
+    public function without_a_token_a_social_sign_up_with_an_existing_email_is_refused()
+    {
+        $this->fakeProviders();
+        config(['social_signin.missing_token_keys' => $this->apiKey]);
+        $sub = 'google-signup-' . Str::lower(Str::random(16));
+        $users_before = $this->countRows('users');
+
+        $response = $this->socialSignUp('google', $sub, null, ['email' => $this->userBEmail]);
+
+        $this->assertSame(422, $response->getStatusCode(), 'The apps show this as already registered.');
+        $this->assertSame($users_before, $this->countRows('users'), 'No second account is created.');
+        $this->assertNull($this->accountUser('google', $sub));
+    }
+
+    /** @test */
+    public function a_refused_sign_in_with_a_token_keeps_the_generic_message()
+    {
+        $this->fakeProviders();
+        config(['social_signin.missing_token_keys' => $this->apiKey]);
+        [$other_private_key] = $this->makeKeyPair(self::KEY_ID);
+        $failed = trans('auth.failed');
+
+        // A token the provider does not confirm.
+        $response = $this->socialSignIn('google', $this->googleSub, $this->googleToken($this->googleSub, [], $other_private_key));
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($failed, $response->json('error.message'));
+
+        // A confirmed token without a confirmed email, with an existing user's email in the request.
+        $sub = 'google-confirmed-' . Str::lower(Str::random(16));
+        $response = $this->socialSignIn('google', $sub, $this->googleToken($sub), ['email' => $this->userBEmail]);
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($failed, $response->json('error.message'));
+
+        // A sign-up with a token the provider does not confirm.
+        $sub = 'google-signup-' . Str::lower(Str::random(16));
+        $response = $this->socialSignUp('google', $sub, $this->googleToken($sub, [], $other_private_key), ['email' => $this->newEmail()]);
+        $this->assertSame(401, $response->getStatusCode());
+        $this->assertSame($failed, $response->json('error.message'));
     }
 
     /** @test */
@@ -653,7 +824,13 @@ class SocialSignInVerificationTest extends TestCase
     /**
      * POST /users (sign-up) with a social provider. Users it creates are deleted after the test.
      */
-    private function socialSignUp(string $provider, string $provider_user_id, ?string $token, array $extra = []): TestResponse
+    private function socialSignUp(
+        string $provider,
+        string $provider_user_id,
+        ?string $token,
+        array $extra = [],
+        array $headers = []
+    ): TestResponse
     {
         $data = array_merge([
             'social_provider_id' => $provider,
@@ -673,7 +850,7 @@ class SocialSignInVerificationTest extends TestCase
         }
         Auth::forgetGuards();
 
-        $response = $this->json('POST', route('v4_internal_user.store', ['v' => 4, 'key' => $this->apiKey]), $data);
+        $response = $this->json('POST', route('v4_internal_user.store', ['v' => 4, 'key' => $this->apiKey]), $data, $headers);
 
         // A user created without an email cannot be found by email in tearDown: find it by its account.
         $created_ids = DB::connection('dbp_users')->table('user_accounts')
@@ -762,6 +939,14 @@ class SocialSignInVerificationTest extends TestCase
     private function appleToken(string $sub, array $overrides = []): string
     {
         $claims = array_merge($this->claims('https://appleid.apple.com', self::APPLE_CLIENT_ID, $sub), $overrides);
+
+        return $this->signedToken($claims, $this->privateKey, self::KEY_ID);
+    }
+
+    /** An iOS Limited Login token: it carries the email, but no email_verified claim. */
+    private function facebookLimitedToken(string $sub, array $overrides = []): string
+    {
+        $claims = array_merge($this->claims('https://www.facebook.com', self::FACEBOOK_APP_ID, $sub), $overrides);
 
         return $this->signedToken($claims, $this->privateKey, self::KEY_ID);
     }

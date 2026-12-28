@@ -17,6 +17,7 @@ return [
     'throttle' => 'Too many login attempts. Please try again in :seconds seconds.',
     'password_reset_throttle' => 'Too many password reset requests. Please try again in :seconds seconds.',
     'social_account_not_found' => 'No account found for this :provider account. Please sign up first.',
+    'social_account_not_linked' => 'No account is linked to this sign-in. Sign in with your email and password.',
 
     // Activation items
     'sentEmail'        => 'We have sent an email to :email.',

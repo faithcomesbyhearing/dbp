@@ -196,7 +196,10 @@ class SocialTokenVerifier
             return null;
         }
 
-        $email_verified = $claims['email_verified'] ?? false;
+        // Facebook's Limited Login token has no email_verified claim: Facebook gives only confirmed
+        // email addresses, as on the Graph API path above, so its email counts as confirmed unless
+        // the token says otherwise. Google and Apple must say it.
+        $email_verified = $claims['email_verified'] ?? ($provider === 'facebook');
         $email = ($email_verified === true || $email_verified === 'true')
             ? $this->cleanEmail($claims['email'] ?? null)
             : null;

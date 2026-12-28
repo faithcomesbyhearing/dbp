@@ -13,9 +13,6 @@ return [
     | The API checks with the provider that the token was issued to our app for
     | the given social_provider_user_id before it signs the user in.
     |
-    | verify: turns the check on. When false, social sign-in works as before
-    | the check existed (the provider user id is trusted).
-    |
     | missing_token_keys: temporary list of API keys (comma-separated key
     | values) whose clients do not send social_provider_token yet. A social
     | sign-in without a token is accepted the old way only from these keys
@@ -29,7 +26,6 @@ return [
     |
     */
 
-    'verify'               => env('SOCIAL_SIGNIN_VERIFY', true),
     'missing_token_keys'   => env('SOCIAL_SIGNIN_MISSING_TOKEN_KEYS', ''),
     'http_timeout_seconds' => (int) env('SOCIAL_SIGNIN_HTTP_TIMEOUT', 5),
     'jwks_cache_minutes'   => (int) env('SOCIAL_SIGNIN_JWKS_CACHE_MINUTES', 360),
