@@ -171,6 +171,82 @@ class PlanPlaylistOwnershipTest extends TestCase
      * @group plan_playlist_ownership
      * @test
      */
+    public function unsave_returns_nothing_of_another_users_draft_plan(): void
+    {
+        $plan_id = $this->createPlanThroughApi($this->userAToken, 2);
+        $users = DB::connection('dbp_users');
+        $record_of_b = fn () => $users->table('user_plans')->where('plan_id', $plan_id)->where('user_id', $this->userBId);
+        $not_found = ['error' => ['message' => 'Plan Not Found', 'status_code' => 404]];
+
+        // User B saves the published plan, then user A turns it back into a draft.
+        $this->request('POST', 'v4_internal_plans.save', ['plan_id' => $plan_id], [], $this->userBToken)->assertStatus(200);
+        $this->request('POST', 'v4_internal_plans.draft', ['plan_id' => $plan_id, 'draft' => 'true'], [], $this->userAToken)
+            ->assertStatus(200);
+
+        // User B can still remove the record, but gets nothing of the draft back.
+        $response = $this->request('DELETE', 'v4_internal_plans.unsave', ['plan_id' => $plan_id], [], $this->userBToken);
+        $response->assertStatus(404)->assertJson($not_found);
+        $this->assertArrayNotHasKey('days', (array) $response->json(), 'No days of the draft are returned.');
+        $this->assertFalse($record_of_b()->exists(), 'The record of user B is removed.');
+        $this->request('DELETE', 'v4_internal_plans.unsave', ['plan_id' => $plan_id], [], $this->userBToken)
+            ->assertStatus(404)->assertJson($not_found);
+
+        // A started record of the draft is kept, and its state is not shown either (404, not 409).
+        $users->table('user_plans')->insert([
+            'user_id' => $this->userBId,
+            'plan_id' => $plan_id,
+            'start_date' => '2026-11-20 00:00:00',
+            'percentage_completed' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->request('DELETE', 'v4_internal_plans.unsave', ['plan_id' => $plan_id], [], $this->userBToken)
+            ->assertStatus(404)->assertJson($not_found);
+        $this->assertTrue($record_of_b()->exists(), 'A started record is not removed.');
+        $record_of_b()->delete();
+
+        // The owner gets the same answers as before.
+        $this->request('DELETE', 'v4_internal_plans.unsave', ['plan_id' => $plan_id], [], $this->userAToken)->assertStatus(409);
+
+        // Published again, unsave returns the plan to user B as before.
+        $this->request('POST', 'v4_internal_plans.draft', ['plan_id' => $plan_id, 'draft' => 'false'], [], $this->userAToken)
+            ->assertStatus(200);
+        $this->request('POST', 'v4_internal_plans.save', ['plan_id' => $plan_id], [], $this->userBToken)->assertStatus(200);
+        $this->request('DELETE', 'v4_internal_plans.unsave', ['plan_id' => $plan_id], [], $this->userBToken)
+            ->assertStatus(200)
+            ->assertJsonPath('id', $plan_id);
+    }
+
+    /**
+     * @group plan_playlist_ownership
+     * @test
+     */
+    public function the_compatibility_check_does_not_read_another_users_draft_plan(): void
+    {
+        $plan_id = $this->createPlanThroughApi($this->userAToken, 2);
+        $this->request('POST', 'v4_internal_plans.draft', ['plan_id' => $plan_id, 'draft' => 'true'], [], $this->userAToken)
+            ->assertStatus(200);
+        $check = fn (?string $token) => $this->request('POST', 'v4_internal_plans.compatibility', [], [
+            'plan_ids' => [$plan_id],
+            'bible_ids' => [$this->bibleId],
+        ], $token);
+
+        foreach (['user B' => $this->userBToken, 'no user token' => null] as $caller => $token) {
+            $response = $check($token);
+            $response->assertStatus(200);
+            $this->assertContains($plan_id, $response->json('meta.not_found.plan_ids'), $caller . ': the draft is not found.');
+            $this->assertNotContains($plan_id, array_column((array) $response->json('data'), 'plan_id'), $caller . ': no entry for the draft.');
+        }
+
+        $response = $check($this->userAToken);
+        $response->assertStatus(200);
+        $this->assertNotContains($plan_id, $response->json('meta.not_found.plan_ids'), 'The owner can check the own draft.');
+    }
+
+    /**
+     * @group plan_playlist_ownership
+     * @test
+     */
     public function a_draft_playlist_is_forbidden_to_everyone_but_its_owner(): void
     {
         $playlist_id = $this->createPlaylist($this->userAId, true);

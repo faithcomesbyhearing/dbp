@@ -1026,7 +1026,7 @@ class PlansController extends APIController
      *     path="/plans/{plan_id}/save",
      *     tags={"Plans"},
      *     summary="Unsave a plan",
-     *     description="Removes the plan from the user's plans when it has no start date and nothing completed in it. Repeatable: a plan that is not in the user's plans returns 200 and nothing changes. A started plan, or one with any completed day or item (possible through the API even without a start date; such a plan still reads user_status saved), returns 409 and nothing changes (end it with Stop). A plan the user created returns 409 (delete the plan instead): the user's own unstarted plans also read user_status saved, so offer Unsave only when the plan's user.id is not the signed-in user. An unknown plan returns 404.",
+     *     description="Removes the plan from the user's plans when it has no start date and nothing completed in it. Repeatable: a plan that is not in the user's plans returns 200 and nothing changes. A started plan, or one with any completed day or item (possible through the API even without a start date; such a plan still reads user_status saved), returns 409 and nothing changes (end it with Stop). A plan the user created returns 409 (delete the plan instead): the user's own unstarted plans also read user_status saved, so offer Unsave only when the plan's user.id is not the signed-in user. An unknown plan returns 404, and so does another user's draft plan: a record of it is still removed when nothing is started or completed in it, but nothing about the plan is returned.",
      *     operationId="v4_internal_plans.unsave",
      *     security={{"api_token":{}}},
      *     @OA\Parameter(name="plan_id", in="path", required=true, @OA\Schema(ref="#/components/schemas/Plan/properties/id")),
@@ -1107,7 +1107,9 @@ class PlansController extends APIController
             return 'unsaved';
         }, 3);
 
-        if ($outcome === 'not_found') {
+        // A draft is private to its owner: anyone else gets the same answer as for a plan that does not exist, whatever
+        // happened above (their record is still removed when it may be), so neither the plan nor its state is shown.
+        if ($outcome === 'not_found' || !$plan->isVisibleTo((int) $user->id)) {
             return $this->setStatusCode(404)->replyWithError('Plan Not Found');
         }
 

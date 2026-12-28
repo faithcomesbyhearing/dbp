@@ -97,14 +97,18 @@ class PlanCompatibilityService
      * from MAT 13:1-23 (part of one) (PlanCompatibilityCalculator::itemPart(); Sam, 2026-11-16). Looked up only for
      * such items, so a plan of whole chapters (every featured plan on dev, 2026-11-16) costs nothing more.
      *
-     * @return array|null null when there is no such plan; else a list of items
+     * A draft is private to its owner, as on Plan Details: for anyone else it is answered like a plan that does not
+     * exist, before any of its items is read.
+     *
+     * @param int|null $viewer_id the signed-in user, or null without a user token
+     * @return array|null null when there is no such plan, or it is a draft of another user; else a list of items
      *                    (id, book_id, chapter_start, chapter_end, verse_start, verse_end, and plan_bible_last_verse
      *                    for an item with a verse_end: an int, or null when the plan's own Bible doesn't give one)
      */
-    public function getPlanItems(int $plan_id) : ?array
+    public function getPlanItems(int $plan_id, ?int $viewer_id = null) : ?array
     {
         $plan = Plan::getWithDaysAndUserById($plan_id);
-        if (!$plan) {
+        if (!$plan || !$plan->isVisibleTo($viewer_id)) {
             return null;
         }
 
