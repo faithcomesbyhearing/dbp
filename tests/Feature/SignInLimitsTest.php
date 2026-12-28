@@ -123,6 +123,40 @@ class SignInLimitsTest extends TestCase
     }
 
     /** @test */
+    public function password_reset_requests_from_a_trusted_proxy_are_not_counted_per_ip()
+    {
+        config([
+            'auth.password_reset_limit.max_requests_per_ip' => 2,
+            'app.ip_trusted_no_rate_limit' => '10.20.2.1',
+        ]);
+
+        // Users behind one trusted proxy: past the per-IP limit of 2, none is refused. Unknown emails
+        // are counted like known ones (the limit is checked before the lookup), and get 404.
+        $this->rememberResetKeys($this->userAEmail, '10.20.2.1');
+        $this->assertSame(200, $this->requestPasswordReset($this->userAEmail, '10.20.2.1')->getStatusCode());
+        foreach ($this->unknownEmails(3) as $email) {
+            $this->rememberResetKeys($email, '10.20.2.1');
+            $this->assertSame(404, $this->requestPasswordReset($email, '10.20.2.1')->getStatusCode(), 'Not refused by the per-IP limit.');
+        }
+
+        // The per-email limit (2) still applies to requests from the trusted proxy.
+        $this->assertSame(200, $this->requestPasswordReset($this->userAEmail, '10.20.2.1')->getStatusCode());
+        $this->assertSame(429, $this->requestPasswordReset($this->userAEmail, '10.20.2.1')->getStatusCode());
+        Mail::assertSent(EmailPasswordReset::class, 2);
+
+        // The trusted proxy is matched on the address the load balancer appends (the last entry of
+        // X-Forwarded-For), not on one a client puts in front of it.
+        config(['app.ip_trusted_no_rate_limit' => '10.20.2.9']);
+        $forged = ['X-Forwarded-For' => '10.20.2.9, 10.20.3.1'];
+        $statuses = [];
+        foreach ($this->unknownEmails(3) as $email) {
+            $this->rememberResetKeys($email, '10.20.3.1');
+            $statuses[] = $this->requestPasswordReset($email, '10.20.3.1', $forged)->getStatusCode();
+        }
+        $this->assertSame([404, 404, 429], $statuses, 'A forged first entry does not skip the per-IP limit.');
+    }
+
+    /** @test */
     public function failed_sign_ins_lock_the_account_whatever_the_ip()
     {
         $this->limiterKeys[] = $this->signInKey($this->userAEmail);
@@ -404,6 +438,30 @@ class SignInLimitsTest extends TestCase
     }
 
     /** @test */
+    public function a_reset_token_removed_after_validation_is_refused_and_the_password_stays()
+    {
+        $token = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES + 1));
+        $password_before = $this->passwordHash($this->userAId);
+
+        // A parallel request with the same token removes the row between the validator's check and
+        // the expiry check: right after the validator's query on password_resets, the row is deleted.
+        $removed = false;
+        DB::connection('dbp_users')->listen(function ($query) use ($token, &$removed) {
+            if (!$removed && str_contains($query->sql, 'password_resets') && str_starts_with(strtolower(ltrim($query->sql)), 'select')) {
+                $removed = true;
+                DB::connection('dbp_users')->table('password_resets')->where('token', $token)->delete();
+            }
+        });
+
+        $response = $this->resetPassword($this->userAEmail, $token, 'new-password-after-removal');
+
+        $this->assertTrue($removed, 'The row was removed after the validator read it.');
+        $this->assertSame(401, $response->getStatusCode());
+        $response->assertJson(['error' => ['message' => trans('auth.no_matching_token'), 'status_code' => 401]]);
+        $this->assertSame($password_before, $this->passwordHash($this->userAId), 'The password stays.');
+    }
+
+    /** @test */
     public function a_fresh_reset_token_still_changes_the_password()
     {
         $token = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES - 5));
@@ -456,12 +514,23 @@ class SignInLimitsTest extends TestCase
         ], $remote_addr);
     }
 
-    private function requestPasswordReset(string $email, string $remote_addr): TestResponse
+    private function requestPasswordReset(string $email, string $remote_addr, array $headers = []): TestResponse
     {
         return $this->send('POST', 'v4_internal_user.password_email', ['v' => 4], [
             'email' => $email,
             'project_id' => $this->projectId,
-        ], $remote_addr);
+        ], $remote_addr, $headers);
+    }
+
+    /** @return string[] emails no user has */
+    private function unknownEmails(int $count): array
+    {
+        $emails = [];
+        for ($i = 0; $i < $count; $i++) {
+            $emails[] = 'signin-limit-unknown-' . Str::lower(Str::random(12)) . '@example.test';
+        }
+
+        return $emails;
     }
 
     private function resetPassword(string $email, string $token, string $new_password): TestResponse

@@ -13,6 +13,7 @@ use App\Models\User\PasswordReset;
 use App\Mail\EmailPasswordReset;
 use App\Models\User\Role;
 use App\Services\Auth\SignInLimiter;
+use App\Services\Http\RateLimitWhitelist;
 use App\Traits\CheckProjectMembership;
 use Illuminate\Support\Facades\RateLimiter;
 use Validator;
@@ -194,11 +195,14 @@ class PasswordsController extends APIController
             return view('auth.passwords.reset', compact('token', 'errors'));
         }
 
-        // An expired reset token is removed and refused; the password stays as it was.
+        // An expired reset token is removed and refused; the password stays as it was. A token that is
+        // gone by now (removed by a parallel request with the same token) is refused the same way.
         if ($request->token_id) {
             $reset = PasswordReset::where('email', $request->email)->where('token', $request->token_id)->first();
-            if ($reset && $reset->isExpired()) {
-                $reset->delete();
+            if (!$reset || $reset->isExpired()) {
+                if ($reset) {
+                    $reset->delete();
+                }
                 if (!$this->api) {
                     return $this->noMatchingTokenPage($request);
                 }
@@ -294,9 +298,14 @@ class PasswordsController extends APIController
         // Keyed on the account the email reaches, so spellings the email lookup treats as equal
         // (letter case, accents, ignorable characters) share one count.
         $email_key = 'password-reset:' . sha1(app(SignInLimiter::class)->accountIdentity((string) $email));
-        $ip_key = 'password-reset-ip:' . $request->ip();
+        $limits = [$email_key => $max_per_email];
 
-        $limits = [$email_key => $max_per_email, $ip_key => $max_per_ip];
+        // A trusted proxy (IP_TRUSTED_NO_RATE_LIMIT, e.g. live.bible.is calling from its server) sends the
+        // requests of all its users from one IP, so it is not counted per IP; the per-email limit still applies.
+        if (!app(RateLimitWhitelist::class)->allows($request)) {
+            $limits['password-reset-ip:' . $request->ip()] = $max_per_ip;
+        }
+
         foreach ($limits as $key => $max_requests) {
             if (RateLimiter::tooManyAttempts($key, $max_requests)) {
                 return $this->replyWithPasswordResetThrottle(max(1, RateLimiter::availableIn($key)));
