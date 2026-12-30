@@ -681,8 +681,8 @@ class PlanSaveTest extends TestCase
     }
 
     /**
-     * AC10: a plan its creator turned back into a draft after it was saved can still be unsaved (Plan Details and
-     * library search still show it); a draft the user never saved returns 200 with nothing to do.
+     * AC10: another user's draft answers unsave like a plan that does not exist (404), also when it was saved before
+     * its creator turned it back into a draft; the user's saved record is still removed.
      *
      * @test
      */
@@ -691,10 +691,10 @@ class PlanSaveTest extends TestCase
         $this->save($this->shared_plan_id)->assertOk();
         DB::connection('dbp_users')->table('plans')->where('id', $this->shared_plan_id)->update(['draft' => 1]);
 
-        $this->unsave($this->shared_plan_id)->assertOk()->assertJsonPath('start_date', null);
+        $this->unsave($this->shared_plan_id)->assertNotFound()->assertJsonPath('error.message', 'Plan Not Found');
         $this->assertSame([], $this->rowValues($this->shared_plan_id));
 
-        $this->unsave($this->others_draft_id)->assertOk();
+        $this->unsave($this->others_draft_id)->assertNotFound()->assertJsonPath('error.message', 'Plan Not Found');
         $this->assertSame([], $this->rowValues($this->others_draft_id));
     }
 
