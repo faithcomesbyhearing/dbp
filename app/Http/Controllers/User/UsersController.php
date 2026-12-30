@@ -276,6 +276,10 @@ class UsersController extends APIController
                     return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
                 }
             }
+            // The provider user id is stored as text, so it is compared as text.
+            if ($social_provider_user_id !== null) {
+                $social_provider_user_id = (string) $social_provider_user_id;
+            }
 
             $provider_check = $this->checkSocialProviderToken(
                 $social_provider_id,
@@ -698,6 +702,10 @@ class UsersController extends APIController
                 if ($value !== null && !is_scalar($value)) {
                     return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
                 }
+            }
+            // The provider user id is stored as text, so it is compared as text.
+            if ($social_provider_user_id !== null) {
+                $social_provider_user_id = (string) $social_provider_user_id;
             }
 
             $provider_check = $this->checkSocialProviderToken(

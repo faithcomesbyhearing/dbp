@@ -719,6 +719,35 @@ class SocialSignInVerificationTest extends TestCase
     }
 
     /** @test */
+    public function a_numeric_provider_user_id_is_matched_as_text()
+    {
+        $this->fakeProviders();
+        config(['social_signin.missing_token_keys' => $this->apiKey]);
+
+        // A user with an Apple account whose id starts with digits and goes on with other characters.
+        $apple_user_id = $this->createUser('apple-id');
+        $number = random_int(100000, 999999);
+        $apple_id = '00' . $number . '.' . Str::lower(Str::random(12));
+        $this->linkAccount($apple_user_id, 'apple', $apple_id);
+
+        $response = $this->socialSignIn('apple', $number, null, ['autocreate' => 'false']);
+        $this->assertSame(401, $response->getStatusCode(), 'The number is not that account.');
+        $this->assertNull($response->json('api_token'));
+
+        $response = $this->socialSignIn('apple', $number, null);
+        $this->assertSame(200, $response->getStatusCode(), 'With autocreate the number gets its own account.');
+        $this->assertNotSame($apple_user_id, (int) $response->json('id'));
+        $this->assertNotNull($this->accountUser('apple', (string) $number));
+
+        // A client that sends its numeric id as a number still signs in to the account linked under that id.
+        $exact = random_int(100000000000, 999999999999);
+        $this->linkAccount($this->userBId, 'apple', (string) $exact);
+        $response = $this->socialSignIn('apple', $exact, null);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($this->userBId, (int) $response->json('id'));
+    }
+
+    /** @test */
     public function without_a_token_a_social_sign_up_with_an_existing_email_is_refused()
     {
         $this->fakeProviders();
@@ -875,7 +904,7 @@ class SocialSignInVerificationTest extends TestCase
         return $user_id ? DB::connection('dbp_users')->table('users')->where('id', $user_id)->first() : null;
     }
 
-    private function socialSignIn(string $provider, string $provider_user_id, ?string $token, array $extra = []): TestResponse
+    private function socialSignIn(string $provider, string|int $provider_user_id, ?string $token, array $extra = []): TestResponse
     {
         $data = array_merge([
             'social_provider_id' => $provider,
