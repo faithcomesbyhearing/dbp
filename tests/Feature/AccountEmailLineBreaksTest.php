@@ -201,11 +201,24 @@ class AccountEmailLineBreaksTest extends TestCase
     public function social_sign_in_with_a_normal_email_creates_the_user(): void
     {
         $email = $this->marker . '@example.test';
+        $provider_user_id = 'line-break-' . Str::random(16);
 
-        $response = $this->socialSignIn('line-break-' . Str::random(16), $email);
+        $response = $this->socialSignIn($provider_user_id, $email);
 
         $response->assertStatus(200);
-        $this->assertTrue(DB::connection('dbp_users')->table('users')->where('email', $email)->exists());
+        $user_id = (int) DB::connection('dbp_users')->table('user_accounts')
+            ->where('provider_user_id', $provider_user_id)
+            ->value('user_id');
+        $this->createdRows[] = [
+            'connection' => 'dbp_users',
+            'table' => 'user_accounts',
+            'column' => 'provider_user_id',
+            'value' => $provider_user_id,
+        ];
+        $this->createdUserIds[] = $user_id;
+        $this->assertGreaterThan(0, $user_id, 'The user is created and the account is linked.');
+        // Without a provider token the email is not confirmed, so the new user does not keep it.
+        $this->assertFalse(DB::connection('dbp_users')->table('users')->where('email', $email)->exists());
     }
 
     /**
@@ -283,6 +296,9 @@ class AccountEmailLineBreaksTest extends TestCase
 
     private function socialSignIn(string $provider_user_id, string $email): \Illuminate\Testing\TestResponse
     {
+        // These sign-ins send no provider token, which only the keys on this list may do.
+        config(['social_signin.missing_token_keys' => $this->apiKey]);
+
         return $this->callApi('POST', 'v4_internal_user.login', [], [
             'email' => $email,
             'social_provider_id' => 'google',

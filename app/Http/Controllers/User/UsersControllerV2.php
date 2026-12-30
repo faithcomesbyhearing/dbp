@@ -15,6 +15,7 @@ use App\Models\User\Study\Highlight;
 use App\Models\User\Study\HighlightColor;
 use App\Models\User\Study\Note;
 use App\Models\User\User;
+use App\Services\Auth\SignInLimiter;
 use App\Transformers\Serializers\BookmarkArraySerializer;
 use App\Transformers\Serializers\HighlightArraySerializer;
 use App\Transformers\Serializers\NoteArraySerializer;
@@ -135,6 +136,22 @@ class UsersControllerV2 extends APIController
                 return $this->setStatusCode(422)->replyWithError(trans('api.auth_errors_twitter_stateless'));
             }
 
+            // An email that is not a string (email[]=...) cannot sign in.
+            if ($email && !is_string($email)) {
+                return $this->setStatusCode(401)->replyWithError(trans('auth.failed'));
+            }
+
+            // Sign-in attempts are counted per account, whatever the IP, before the password check.
+            $signin_limiter = app(SignInLimiter::class);
+            $signin_key = $email ? $signin_limiter->key($email) : null;
+            if ($signin_key && !$signin_limiter->attempt($signin_key)) {
+                $retry_after = $signin_limiter->availableIn($signin_key);
+                return $this->replyWithTooManyAttempts(
+                    trans('auth.throttle', ['seconds' => $retry_after]),
+                    $retry_after
+                );
+            }
+
             if ($email) {
                 $user = User::where('email', $email)->first();
             } elseif ($provider) {
@@ -143,12 +160,18 @@ class UsersControllerV2 extends APIController
                 })->first();
             }
 
-            if ($user && $email) {
+            if ($user && $email && is_array($password)) {
+                $user = false;
+            } elseif ($user && $email) {
                 $oldPassword = \Hash::check(md5($password), $user->password);
                 $newPassword = \Hash::check($password, $user->password);
                 if (!$oldPassword && !$newPassword) {
                     $user = false;
                 }
+            }
+
+            if ($signin_key && $user) {
+                $signin_limiter->clear($signin_key);
             }
 
             if (!$user && $provider) {

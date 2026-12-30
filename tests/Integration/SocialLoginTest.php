@@ -35,6 +35,9 @@ class SocialLoginTest extends ApiV4Test
     {
         parent::setUp();
 
+        // These sign-ins send no provider token, which only the keys on this list may do.
+        config(['social_signin.missing_token_keys' => $this->key]);
+
         // projects.id is smallint unsigned and not auto-increment — pick free ids in the high range.
         do {
             $this->origin_project_id = random_int(60000, 65000);

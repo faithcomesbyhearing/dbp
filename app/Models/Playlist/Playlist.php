@@ -182,6 +182,34 @@ class Playlist extends Model
         return $this->hasMany(PlaylistItems::class)->orderBy('order_column');
     }
 
+    /**
+     * A playlist is visible to its owner, and to everyone when it is published: not a draft, or a day of a
+     * published plan (covers a day playlist whose own draft flag was not synced with its plan).
+     * Read through getAttribute(): the declared documentation properties hide the attributes inside the class.
+     *
+     * @param int|null $user_id
+     *
+     * @return bool
+     */
+    public function isVisibleTo(?int $user_id) : bool
+    {
+        if (!empty($user_id) && (int) $this->getAttribute('user_id') === (int) $user_id) {
+            return true;
+        }
+
+        if (!$this->getAttribute('draft')) {
+            return true;
+        }
+
+        return \DB::connection($this->getConnectionName())
+            ->table('plan_days')
+            ->join('plans', 'plans.id', '=', 'plan_days.plan_id')
+            ->where('plan_days.playlist_id', $this->getAttribute('id'))
+            ->where('plans.draft', 0)
+            ->whereNull('plans.deleted_at')
+            ->exists();
+    }
+
     public function scopeWithUserAndItemsById(Builder $query, int $playlist_id, int $user_id) : Builder
     {
         $unique_filesets = PlaylistItems::getUniqueFilesetsByPlaylistIds(collect([$playlist_id]));
