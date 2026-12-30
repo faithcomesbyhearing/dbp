@@ -476,6 +476,64 @@ class SignInLimitsTest extends TestCase
     }
 
     /** @test */
+    public function a_reset_token_id_that_is_not_a_string_is_refused_and_the_password_stays()
+    {
+        $tokens = [
+            'fresh' => $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES - 5)),
+            'expired' => $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES + 1)),
+        ];
+        $password_before = $this->passwordHash($this->userAId);
+
+        foreach ($tokens as $row => $token) {
+            foreach (['0' => 0, '[0]' => [0]] as $label => $token_id) {
+                $response = $this->send('POST', 'v4_internal_user.password_reset', ['v' => 4], [
+                    'email' => $this->userAEmail,
+                    'project_id' => $this->projectId,
+                    'token_id' => $token_id,
+                    'new_password' => 'new-password-' . $row,
+                    'new_password_confirmation' => 'new-password-' . $row,
+                ], '10.70.2.1');
+
+                $this->assertSame(401, $response->getStatusCode(), 'token_id ' . $label . ' with a ' . $row . ' row is refused.');
+                $this->assertSame($password_before, $this->passwordHash($this->userAId), 'token_id ' . $label . ' with a ' . $row . ' row: the password stays.');
+            }
+            $this->assertTrue(
+                DB::connection('dbp_users')->table('password_resets')->where('token', $token)->exists(),
+                'The ' . $row . ' row is left as it was.'
+            );
+        }
+    }
+
+    /** @test */
+    public function a_signed_in_user_always_confirms_the_old_password()
+    {
+        $this->limiterKeys[] = $this->signInKey($this->userAEmail);
+        $password_before = $this->passwordHash($this->userAId);
+
+        foreach (['0' => 0, '"0"' => '0'] as $label => $old_password) {
+            $response = $this->send('POST', 'v4_internal_user.password_reset', ['v' => 4], [
+                'project_id' => $this->projectId,
+                'old_password' => $old_password,
+                'new_password' => 'taken-over-password',
+                'new_password_confirmation' => 'taken-over-password',
+            ], '10.70.3.1', ['Authorization' => 'Bearer ' . $this->userAToken]);
+
+            $this->assertSame(401, $response->getStatusCode(), 'old_password ' . $label . ' is refused.');
+            $this->assertSame($password_before, $this->passwordHash($this->userAId), 'old_password ' . $label . ': the password stays.');
+        }
+
+        // The right old password still changes it.
+        $response = $this->send('POST', 'v4_internal_user.password_reset', ['v' => 4], [
+            'project_id' => $this->projectId,
+            'old_password' => self::USER_A_PASSWORD,
+            'new_password' => 'new-password-signed-in',
+            'new_password_confirmation' => 'new-password-signed-in',
+        ], '10.70.3.1', ['Authorization' => 'Bearer ' . $this->userAToken]);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue(\Hash::check('new-password-signed-in', $this->passwordHash($this->userAId)));
+    }
+
+    /** @test */
     public function the_reset_form_for_an_expired_token_shows_the_no_matching_token_page()
     {
         $expired = $this->createResetToken($this->userAEmail, Carbon::now()->subMinutes(self::RESET_EXPIRE_MINUTES + 1));
@@ -590,7 +648,8 @@ class SignInLimitsTest extends TestCase
 
     private function createResetToken(string $email, Carbon $created_at): string
     {
-        $token = Str::random(64);
+        // Starts with a letter, as most stored tokens do.
+        $token = 't' . Str::random(63);
         // Inserted directly: the model always stamps created_at with the current time.
         DB::connection('dbp_users')->table('password_resets')->insert([
             'email' => $email,

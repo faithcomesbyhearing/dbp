@@ -171,13 +171,18 @@ class PasswordsController extends APIController
             return $this->setStatusCode(HttpResponse::HTTP_UNAUTHORIZED)->replyWithError(trans('api.projects_users_not_connected'));
         }
 
+        // A signed-in user always confirms the old password; a guest confirms it when one is sent.
+        $check_old_password = $is_logged || $request->filled('old_password');
+
         $validator = Validator::make($request->all(), [
             'new_password'     => 'confirmed|required|min:8',
             'old_password'     =>  $is_logged ? 'required' : '',
             'email'            => $is_logged ? 'email' : 'required|email',
             'project_id'       => 'exists:dbp_users.projects,id',
             'token_id'         => [
-                $is_logged || $request->old_password ? '' : 'required',
+                $check_old_password ? '' : 'required',
+                'nullable',
+                'string',
                 Rule::exists('dbp_users.password_resets', 'token')->where(function ($query) use ($request) {
                     $query->where('email', $request->email);
                 })
@@ -195,10 +200,14 @@ class PasswordsController extends APIController
             return view('auth.passwords.reset', compact('token', 'errors'));
         }
 
+        // The validator allows only a string or null here.
+        $token_id = $request->input('token_id');
+        $has_token = $token_id !== null && $token_id !== '';
+
         // An expired reset token is removed and refused; the password stays as it was. A token that is
         // gone by now (removed by a parallel request with the same token) is refused the same way.
-        if ($request->token_id) {
-            $reset = PasswordReset::where('email', $request->email)->where('token', $request->token_id)->first();
+        if ($has_token) {
+            $reset = PasswordReset::where('email', $request->email)->where('token', $token_id)->first();
             if (!$reset || $reset->isExpired()) {
                 if ($reset) {
                     $reset->delete();
@@ -217,7 +226,7 @@ class PasswordsController extends APIController
         }
 
         // A check of the old password counts as a sign-in attempt for the per-account limit.
-        if ($request->old_password) {
+        if ($check_old_password) {
             $signin_limiter = app(SignInLimiter::class);
             $signin_key = $signin_limiter->key((string) $user->email);
             if (!$signin_limiter->attempt($signin_key)) {
@@ -241,8 +250,8 @@ class PasswordsController extends APIController
         $user->save();
 
         $reset_path = url('/');
-        if ($request->token_id) {
-            $reset = PasswordReset::where('email', $user->email)->where('token', $request->token_id)->first();
+        if ($has_token) {
+            $reset = PasswordReset::where('email', $user->email)->where('token', $token_id)->first();
             if (!empty($reset)) {
                 if ($reset->reset_path && $this->isSafeRedirectUrl($reset->reset_path)) {
                     $reset_path = $reset->reset_path;
