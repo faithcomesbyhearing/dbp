@@ -63,11 +63,9 @@ $v2UserGone = function () {
 };
 
 Route::name('v2_users_banners_banner')->get('/banners/banner',                     'User\UsersControllerV2@banner');
-Route::name('v2_users_user')->match(['get', 'post'], '/users/user',                $v2UserGone);
-Route::match(['options'], '/users/user',                                           'User\UsersControllerV2@user');
+Route::name('v2_users_user')->match(['get', 'post', 'options'], '/users/user',     $v2UserGone);
 Route::name('v2_users_profile')->post('/users/profile',                            'User\UsersControllerV2@profile');
-Route::name('v2_user_login')->match(['post', 'put'], '/users/login',               $v2UserGone);
-Route::match(['options'], '/users/login',                                          'User\UsersControllerV2@login');
+Route::name('v2_user_login')->match(['post', 'put', 'options'], '/users/login',    $v2UserGone);
 Route::name('v2_annotations')->get('/annotations/list',                            $v2UserGone);
 Route::name('v2_bookmarks')->get('/annotations/bookmark',                          $v2UserGone);
 Route::name('v2_bookmarks_alter')->post('/annotations/bookmark',                   'User\UsersControllerV2@bookmarkAlter');
