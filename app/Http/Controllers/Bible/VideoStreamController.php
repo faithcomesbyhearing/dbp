@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Bible;
 
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 use Symfony\Component\HttpClient\Exception\ServerException;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 
 use Spatie\Fractalistic\ArraySerializer;
 use App\Http\Controllers\APIController;
@@ -98,7 +99,7 @@ class VideoStreamController extends APIController
               
         $verses = $this->getIdReferences();
 
-        $arclight_service = new ArclightService();
+        $arclight_service = app(ArclightService::class);
         $streaming_component_responses = [];
         $verse_keys = [];
 
@@ -130,38 +131,48 @@ class VideoStreamController extends APIController
 
         try {
             $media_components = $arclight_service->getContent($media_components_response);
-        } catch (ServerException $e) {
-            \Log::channel('errorlog')
-                ->error(["Arclight - ServerException Error (media-components): '{$e->getMessage()}" ]);
-            return [];
         } catch (Exception $e) {
-            \Log::channel('errorlog')->error(["Arclight - Exception Error (media-components): '{$e->getMessage()}" ]);
+            // The clip requests are still unread. Symfony HttpClient throws for an unread 3xx-5xx response when it
+            // is destroyed, which would turn this empty answer into HTTP 500 (PBI 109865): cancel them first.
+            foreach ($streaming_component_responses as $streaming_component_response) {
+                $streaming_component_response->cancel();
+            }
+            $label = $e instanceof ServerException ? 'ServerException' : 'Exception';
+            \Log::channel('errorlog')->error([
+                "Arclight - {$label} Error (media-components): '" . ArclightService::redactUrl($e->getMessage())
+            ]);
             return [];
         }
         $films = $this->getJesusFilmsFromMediaComponents($media_components, $verses, $book->id_osis, $chapter);
-        
+
         foreach ($arclight_service->stream($streaming_component_responses) as $response => $chunk) {
-            if ($chunk->isFirst()) {
-                // Pass 'false' to the getHeaders method in order to handle 300-599 status codes on our end
-                $response->getHeaders(false);
-            } elseif ($chunk->isLast()) {
-                $url_key = $response->getInfo('url');
-                $verse_key = $streaming_component_responses_keys[$url_key] ?? null;
+            try {
+                if ($chunk->isFirst()) {
+                    // Pass 'false' to the getHeaders method in order to handle 300-599 status codes on our end
+                    $response->getHeaders(false);
+                } elseif ($chunk->isLast()) {
+                    $url_key = $response->getInfo('url');
+                    $verse_key = $streaming_component_responses_keys[$url_key] ?? null;
 
-                // Skip processing if we don't have a corresponding verse key
-                if (!$verse_key) {
-                    continue;
+                    // Skip processing if we don't have a corresponding verse key
+                    if (!$verse_key) {
+                        continue;
+                    }
+
+                    // Pass 'false' to the getContent method in order to handle 300-599 status codes on our end.
+                    $streaming_component = $arclight_service->getContent($response, false);
+
+                    if (isset($streaming_component->streamingUrls->m3u8[0]->url) && isset($films[$verse_key])) {
+                        $films[$verse_key]['meta']['file_name'] = $streaming_component->streamingUrls->m3u8[0]->url;
+                    }
                 }
-
-                // Pass 'false' to the getContent method in order to handle 300-599 status codes on our end.
-                $streaming_component = $arclight_service->getContent($response, false);
-
-                if( $streaming_component &&
-                    isset($streaming_component->streamingUrls) &&
-                    isset($films[$verse_key])
-                ) {
-                    $films[$verse_key]['meta']['file_name'] = $streaming_component->streamingUrls->m3u8[0]->url;
-                }
+            } catch (TransportExceptionInterface $e) {
+                // A clip that timed out or lost its connection comes without file_name, like a clip Arclight
+                // answered with an error. cancel() stops the response from being retried when it is destroyed.
+                $response->cancel();
+                \Log::channel('errorlog')->error([
+                    "Arclight - Exception Error (media-components clip): '" . ArclightService::redactUrl($e->getMessage())
+                ]);
             }
         }
 

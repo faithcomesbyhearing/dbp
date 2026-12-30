@@ -3,6 +3,7 @@
 namespace App\Services\Arclight;
 
 use Symfony\Component\HttpClient\HttpClient;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 use Symfony\Contracts\HttpClient\ResponseStreamInterface;
@@ -17,9 +18,12 @@ class ArclightService
 
     protected $client;
 
-    public function __construct()
+    /**
+     * @param HttpClientInterface|null $client a test client; Symfony's default client when null
+     */
+    public function __construct(?HttpClientInterface $client = null)
     {
-        $this->client = HttpClient::create();
+        $this->client = $client ?? HttpClient::create();
     }
 
     /**
@@ -69,7 +73,8 @@ class ArclightService
         if (!$this->isSuccessful($response)) {
             \Log::channel('errorlog')
             ->error([
-                "Arclight - Error URL:{$response->getInfo('url')} Error Code: '{$response->getStatusCode()}"
+                'Arclight - Error URL:' . self::redactUrl((string) $response->getInfo('url'))
+                    . " Error Code: '{$response->getStatusCode()}"
             ]);
         }
 
