@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Middleware\Cors;
 use Tests\TestCase;
 
 /**
@@ -40,24 +41,52 @@ class V2UserEndpointsGoneTest extends TestCase
     }
 
     /**
-     * 109978: OPTIONS on the v2 user lookup and login carries no user data.
+     * 109978: OPTIONS on the v2 user lookup and login returns 204 from the Cors
+     * middleware and carries no user data.
      *
      * @group V2
      * @test
      */
-    public function userLookupAndLoginOptionsReturnNoUserData()
+    public function userLookupAndLoginOptionsReturnNoContentAndNoUserData()
     {
-        $calls = [
+        foreach ($this->optionsCalls() as [$method, $uri, $query]) {
+            $response = $this->call($method, $uri, $query);
+            $response->assertStatus(204);
+            $this->assertNoUserData($response->getContent());
+        }
+    }
+
+    /**
+     * 109978: without the Cors middleware, the OPTIONS routes for the v2 user
+     * lookup and login return 410 and never reach the old sign-in.
+     *
+     * @group V2
+     * @test
+     */
+    public function userLookupAndLoginOptionsRoutesAreGone()
+    {
+        $this->withoutMiddleware(Cors::class);
+
+        foreach ($this->optionsCalls() as [$method, $uri, $query]) {
+            $response = $this->call($method, $uri, $query);
+            $response->assertStatus(410);
+            $this->assertNoUserData($response->getContent());
+        }
+    }
+
+    private function optionsCalls(): array
+    {
+        return [
             ['OPTIONS', '/users/user', ['v' => 2, 'id' => 1123, 'key' => 'test-key']],
             ['OPTIONS', '/users/login', ['v' => 2, 'email' => 'a@example.com', 'password' => 'secret-value']],
         ];
+    }
 
-        foreach ($calls as [$method, $uri, $query]) {
-            $body = $this->call($method, $uri, $query)->getContent();
-            $this->assertStringNotContainsString('secret-value', $body);
-            $this->assertStringNotContainsString('confirmation_code', $body);
-            $this->assertStringNotContainsString('"password"', $body);
-            $this->assertStringNotContainsString('user_data', $body);
-        }
+    private function assertNoUserData(string $body): void
+    {
+        $this->assertStringNotContainsString('secret-value', $body);
+        $this->assertStringNotContainsString('confirmation_code', $body);
+        $this->assertStringNotContainsString('"password"', $body);
+        $this->assertStringNotContainsString('user_data', $body);
     }
 }
